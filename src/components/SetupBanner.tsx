@@ -56,12 +56,12 @@ export const SetupBanner: React.FC<SetupBannerProps> = ({
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-bold text-[var(--text-primary)]">
             {mode === 'missing_env'
-              ? 'Configurar Conexão Supabase (.env.local)'
+              ? 'Ativar Login e Banco Supabase (Variáveis de Ambiente)'
               : 'Erro ao conectar nas tabelas do Supabase'}
           </h3>
           <p className="mt-1 text-xs text-[var(--text-secondary)] leading-relaxed">
             {mode === 'missing_env'
-              ? 'Defina VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY no arquivo .env.local e execute schema.sql no SQL Editor do Supabase.'
+              ? 'Na Vercel (Settings → Environment Variables) ou no arquivo .env local, defina VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY e faça Redeploy. Sem essas variáveis, o app inicia em Prévia Local e pula a tela de Login.'
               : errorMessage || 'Verifique se o script schema.sql foi executado no SQL Editor.'}
           </p>
           <div className="mt-2 rounded-xl app-elevated px-3 py-2 text-[11px] font-mono text-[var(--text-secondary)] break-all">
