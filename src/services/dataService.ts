@@ -45,13 +45,18 @@ const DEFAULT_SETTINGS: AppSettings = {
 
 const LOCAL_STORAGE_KEY = 'credflow_local_preview_v1';
 
-async function requireSupabaseUserId(): Promise<string> {
+async function requireSupabaseUser() {
   if (!supabase) throw new Error('SUPABASE_NOT_CONFIGURED');
   const { data, error } = await supabase.auth.getUser();
   if (error || !data.user) {
-    throw new Error('Sessão expirada. Faça login novamente com seu celular.');
+    throw new Error('Sessão expirada. Faça login novamente com seu e-mail.');
   }
-  return data.user.id;
+  return data.user;
+}
+
+async function requireSupabaseUserId(): Promise<string> {
+  const user = await requireSupabaseUser();
+  return user.id;
 }
 
 function readLocalPreview(): WorkspaceSnapshot {
@@ -174,7 +179,13 @@ export async function fetchWorkspaceSnapshot(
     throw new Error('SUPABASE_NOT_CONFIGURED');
   }
 
-  const userId = await requireSupabaseUserId();
+  const authUser = await requireSupabaseUser();
+  const userId = authUser.id;
+  const metaName =
+    typeof authUser.user_metadata?.display_name === 'string' &&
+    authUser.user_metadata.display_name.trim()
+      ? authUser.user_metadata.display_name.trim()
+      : DEFAULT_SETTINGS.display_name;
 
   const [settingsRes, clientsRes, loansRes, installmentsRes, paymentsRes, notifRes] =
     await Promise.all([
@@ -206,7 +217,7 @@ export async function fetchWorkspaceSnapshot(
 
   let settings: AppSettings = settingsRes.data
     ? (settingsRes.data as AppSettings)
-    : DEFAULT_SETTINGS;
+    : { ...DEFAULT_SETTINGS, display_name: metaName };
 
   if (!settingsRes.data) {
     const { data: insertedSettings } = await supabase
@@ -215,7 +226,7 @@ export async function fetchWorkspaceSnapshot(
         {
           user_id: userId,
           profile_key: 'default',
-          display_name: DEFAULT_SETTINGS.display_name,
+          display_name: metaName,
           theme: DEFAULT_SETTINGS.theme,
           pix_key: DEFAULT_SETTINGS.pix_key,
           notifications_enabled: true,

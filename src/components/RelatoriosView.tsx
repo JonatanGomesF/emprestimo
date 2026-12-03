@@ -45,7 +45,7 @@ interface RelatoriosViewProps {
   payments: Payment[];
   onSaveSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onLogTestNotification: () => Promise<void>;
-  userPhone?: string | null;
+  userEmail?: string | null;
   onSignOut?: () => void;
 }
 
@@ -59,7 +59,7 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
   payments,
   onSaveSettings,
   onLogTestNotification,
-  userPhone,
+  userEmail,
   onSignOut,
 }) => {
   const todayISO = getTodayISO();
@@ -632,7 +632,7 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
                 Sessão Ativa
               </p>
               <p className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                {userPhone || 'Usuário autenticado'}
+                {userEmail || 'Usuário autenticado'}
               </p>
             </div>
             <button

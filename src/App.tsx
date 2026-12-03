@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { Loader2, RefreshCw } from 'lucide-react';
-import { AuthPhoneScreen } from './components/AuthPhoneScreen';
+import { AuthEmailScreen } from './components/AuthEmailScreen';
 import { ClientesView } from './components/ClientesView';
 import { CobrancasView } from './components/CobrancasView';
 import { ContratosView } from './components/ContratosView';
@@ -37,7 +37,7 @@ import type {
   ReceiptData,
   ThemeMode,
 } from './types/database';
-import { formatWhatsAppMask, getCurrentMonthISO } from './utils/finance';
+import { getCurrentMonthISO } from './utils/finance';
 import {
   buildActiveAlerts,
   registerServiceWorker,
@@ -46,6 +46,9 @@ import {
 export function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authChecking, setAuthChecking] = useState(isSupabaseConfigured);
+  const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(() =>
+    typeof window !== 'undefined' && window.location.hash.includes('type=recovery')
+  );
 
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
@@ -79,7 +82,7 @@ export function App() {
     registerServiceWorker();
   }, []);
 
-  // Listen to Supabase auth session
+  // Listen to Supabase auth session & password recovery events
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) {
       setAuthChecking(false);
@@ -99,7 +102,10 @@ export function App() {
         setAuthChecking(false);
       });
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setPasswordRecoveryMode(true);
+      }
       setSession(nextSession);
       if (!nextSession) {
         setSnapshot(null);
@@ -172,16 +178,13 @@ export function App() {
     [activeAlerts]
   );
 
-  const formattedUserPhone = useMemo(() => {
-    const raw = session?.user?.phone;
-    if (!raw) return null;
-    return formatWhatsAppMask(raw) || raw;
-  }, [session]);
+  const userEmail = session?.user?.email || null;
 
   const handleSignOut = async () => {
     if (supabase) {
       await supabase.auth.signOut();
     }
+    setPasswordRecoveryMode(false);
     setSnapshot(null);
     setSelectedClientId(null);
     setSelectedLoanId(null);
@@ -330,8 +333,28 @@ export function App() {
     );
   }
 
+  if (isSupabaseConfigured && !localPreviewActive && passwordRecoveryMode) {
+    return (
+      <AuthEmailScreen
+        initialMode="update_password"
+        onAuthenticated={() => {
+          setPasswordRecoveryMode(false);
+          loadData(false);
+        }}
+        onPasswordUpdated={() => {
+          setPasswordRecoveryMode(false);
+          if (window.location.hash) {
+            window.history.replaceState(null, '', window.location.pathname);
+          }
+          showToast('Senha atualizada com sucesso!');
+          loadData(false);
+        }}
+      />
+    );
+  }
+
   if (isSupabaseConfigured && !localPreviewActive && !session) {
-    return <AuthPhoneScreen onAuthenticated={() => loadData(false)} />;
+    return <AuthEmailScreen onAuthenticated={() => loadData(false)} />;
   }
 
   return (
@@ -344,7 +367,7 @@ export function App() {
         alertCount={activeAlerts.length}
         dataSource={snapshot?.source || (useLocalMode ? 'local_preview' : 'supabase')}
         syncing={syncing}
-        userPhone={formattedUserPhone}
+        userEmail={userEmail}
         onSignOut={session ? handleSignOut : undefined}
       />
 
@@ -481,7 +504,7 @@ export function App() {
                     status: 'sent',
                   })
                 }
-                userPhone={formattedUserPhone}
+                userEmail={userEmail}
                 onSignOut={session ? handleSignOut : undefined}
               />
             )}

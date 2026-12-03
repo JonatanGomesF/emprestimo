@@ -24,7 +24,7 @@ interface TopNavbarProps {
   alertCount: number;
   dataSource: 'supabase' | 'local_preview';
   syncing: boolean;
-  userPhone?: string | null;
+  userEmail?: string | null;
   onSignOut?: () => void;
 }
 
@@ -36,7 +36,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   alertCount,
   dataSource,
   syncing,
-  userPhone,
+  userEmail,
   onSignOut,
 }) => {
   return (
@@ -67,7 +67,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
               />
             </div>
             <p className="truncate text-[10px] font-medium text-[var(--text-muted)]">
-              {userPhone || (dataSource === 'supabase' ? 'Nuvem Supabase' : 'Prévia Local')}
+              {userEmail || (dataSource === 'supabase' ? 'Nuvem Supabase' : 'Prévia Local')}
             </p>
           </div>
         </div>
