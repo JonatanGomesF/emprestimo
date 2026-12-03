@@ -1,0 +1,588 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { Session } from '@supabase/supabase-js';
+import { Loader2, RefreshCw } from 'lucide-react';
+import { AuthPhoneScreen } from './components/AuthPhoneScreen';
+import { ClientesView } from './components/ClientesView';
+import { CobrancasView } from './components/CobrancasView';
+import { ContratosView } from './components/ContratosView';
+import { BottomNavBar, TopNavbar, type AppTab } from './components/NavbarAndNav';
+import { NewLoanModal } from './components/NewLoanModal';
+import { NotificationsModal } from './components/NotificationsModal';
+import { PainelView } from './components/PainelView';
+import { QuickSearchModal } from './components/QuickSearchModal';
+import { RelatoriosView } from './components/RelatoriosView';
+import { SetupBanner } from './components/SetupBanner';
+import {
+  WhatsAppChargeModal,
+  type ChargeTarget,
+} from './components/WhatsAppChargeModal';
+import { isSupabaseConfigured, supabase } from './lib/supabase';
+import {
+  type WorkspaceSnapshot,
+  createLoanInDb,
+  deleteClientInDb,
+  fetchWorkspaceSnapshot,
+  logNotificationInDb,
+  recordLoanPaymentInDb,
+  saveThemePreference,
+  seedDatabaseWithPortugueseDemo,
+  updateSettingsInDb,
+  upsertClientInDb,
+} from './services/dataService';
+import type {
+  AppSettings,
+  LoanModality,
+  PaymentMethod,
+  PaymentType,
+  ReceiptData,
+  ThemeMode,
+} from './types/database';
+import { formatWhatsAppMask, getCurrentMonthISO } from './utils/finance';
+import {
+  buildActiveAlerts,
+  registerServiceWorker,
+} from './utils/notifications';
+
+export function App() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [authChecking, setAuthChecking] = useState(isSupabaseConfigured);
+
+  const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [seeding, setSeeding] = useState(false);
+  const [dbError, setDbError] = useState<string | null>(null);
+  const [localPreviewActive, setLocalPreviewActive] = useState(!isSupabaseConfigured);
+
+  const [activeTab, setActiveTab] = useState<AppTab>('painel');
+  const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentMonthISO());
+  const [modalityFilter, setModalityFilter] = useState<LoanModality | 'all'>('all');
+
+  const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
+  const [selectedLoanId, setSelectedLoanId] = useState<string | null>(null);
+  const [newLoanOpen, setNewLoanOpen] = useState(false);
+  const [newLoanClientId, setNewLoanClientId] = useState<string | null>(null);
+
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [chargeTarget, setChargeTarget] = useState<ChargeTarget | null>(null);
+  const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+
+  const showToast = useCallback((text: string, isError = false) => {
+    setToast({ text, isError });
+    window.setTimeout(() => {
+      setToast((curr) => (curr?.text === text ? null : curr));
+    }, 3500);
+  }, []);
+
+  useEffect(() => {
+    registerServiceWorker();
+  }, []);
+
+  // Listen to Supabase auth session
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) {
+      setAuthChecking(false);
+      return;
+    }
+
+    let mounted = true;
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (!mounted) return;
+        setSession(data.session ?? null);
+        setAuthChecking(false);
+      })
+      .catch(() => {
+        if (!mounted) return;
+        setAuthChecking(false);
+      });
+
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+      if (!nextSession) {
+        setSnapshot(null);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      sub.subscription.unsubscribe();
+    };
+  }, []);
+
+  const useLocalMode = !isSupabaseConfigured || localPreviewActive;
+
+  const loadData = useCallback(
+    async (silent = false) => {
+      if (isSupabaseConfigured && !localPreviewActive && !session) {
+        return;
+      }
+
+      if (!silent) setLoading(true);
+      else setSyncing(true);
+      setDbError(null);
+
+      try {
+        const data = await fetchWorkspaceSnapshot(localPreviewActive);
+        setSnapshot(data);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao carregar dados.';
+        setDbError(msg);
+      } finally {
+        setLoading(false);
+        setSyncing(false);
+      }
+    },
+    [localPreviewActive, session]
+  );
+
+  useEffect(() => {
+    loadData(false);
+  }, [loadData]);
+
+  // Apply theme to document & meta theme-color
+  const currentTheme: ThemeMode = snapshot?.settings.theme || 'dark';
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', currentTheme);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', currentTheme === 'dark' ? '#080d1a' : '#f3f6fb');
+    }
+  }, [currentTheme]);
+
+  const activeAlerts = useMemo(() => {
+    if (!snapshot) return [];
+    const all = buildActiveAlerts(
+      snapshot.clients,
+      snapshot.loans,
+      snapshot.installments
+    );
+    return all.filter((al) => {
+      if (al.kind === 'late' && !snapshot.settings.notify_late) return false;
+      if (al.kind === 'due_today' && !snapshot.settings.notify_due_today) return false;
+      if (al.kind === 'due_3d' && !snapshot.settings.notify_due_3d) return false;
+      return true;
+    });
+  }, [snapshot]);
+
+  const lateAlertsCount = useMemo(
+    () => activeAlerts.filter((a) => a.kind === 'late').length,
+    [activeAlerts]
+  );
+
+  const formattedUserPhone = useMemo(() => {
+    const raw = session?.user?.phone;
+    if (!raw) return null;
+    return formatWhatsAppMask(raw) || raw;
+  }, [session]);
+
+  const handleSignOut = async () => {
+    if (supabase) {
+      await supabase.auth.signOut();
+    }
+    setSnapshot(null);
+    setSelectedClientId(null);
+    setSelectedLoanId(null);
+    setActiveTab('painel');
+  };
+
+  const handleToggleTheme = async () => {
+    if (!snapshot) return;
+    const nextTheme: ThemeMode = currentTheme === 'dark' ? 'light' : 'dark';
+    setSnapshot((prev) =>
+      prev
+        ? { ...prev, settings: { ...prev.settings, theme: nextTheme } }
+        : prev
+    );
+    try {
+      await saveThemePreference(nextTheme, useLocalMode);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Erro ao salvar tema.',
+        true
+      );
+    }
+  };
+
+  const handleSeedDemo = async () => {
+    setSeeding(true);
+    try {
+      await seedDatabaseWithPortugueseDemo(useLocalMode);
+      await loadData(true);
+      showToast('Dados de demonstração carregados na sua conta!');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Erro ao popular dados iniciais.',
+        true
+      );
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const handleSaveClient = async (payload: {
+    id?: string;
+    name: string;
+    whatsapp: string;
+    credit_limit: number;
+    notes: string;
+  }) => {
+    await upsertClientInDb(payload, useLocalMode);
+    await loadData(true);
+    showToast(payload.id ? 'Cliente atualizado!' : 'Cliente cadastrado!');
+  };
+
+  const handleDeleteClient = async (clientId: string) => {
+    await deleteClientInDb(clientId, useLocalMode);
+    await loadData(true);
+    showToast('Cliente excluído.');
+  };
+
+  const handleCreateLoan = async (payload: {
+    client_id: string;
+    modality: LoanModality;
+    title: string;
+    principal_amount: number;
+    interest_rate: number;
+    installments_count: number;
+    first_due_date: string;
+  }) => {
+    await createLoanInDb(payload, useLocalMode);
+    await loadData(true);
+    showToast('Contrato criado com sucesso!');
+  };
+
+  const handleConfirmPayment = async (params: {
+    loanId: string;
+    targetInstallmentId: string | null;
+    paymentType: PaymentType;
+    paymentMethod: PaymentMethod;
+    paidDate: string;
+    partialAmount: number | null;
+    waiveFees: boolean;
+    notes: string;
+  }): Promise<ReceiptData> => {
+    if (!snapshot) throw new Error('Dados não carregados.');
+    const loan = snapshot.loans.find((l) => l.id === params.loanId);
+    if (!loan) throw new Error('Contrato não encontrado.');
+    const client = snapshot.clients.find((c) => c.id === loan.client_id);
+    if (!client) throw new Error('Cliente não encontrado.');
+
+    const loanInstallments = snapshot.installments.filter((i) => i.loan_id === loan.id);
+    const clientAllLoans = snapshot.loans.filter((l) => l.client_id === client.id);
+    const clientLoanIds = new Set(clientAllLoans.map((l) => l.id));
+    const clientAllInstallments = snapshot.installments.filter((i) =>
+      clientLoanIds.has(i.loan_id)
+    );
+
+    const receipt = await recordLoanPaymentInDb({
+      loan,
+      client,
+      loanInstallments,
+      clientAllLoans,
+      clientAllInstallments,
+      targetInstallmentId: params.targetInstallmentId,
+      paymentType: params.paymentType,
+      paymentMethod: params.paymentMethod,
+      paidDate: params.paidDate,
+      partialAmount: params.partialAmount,
+      waiveFees: params.waiveFees,
+      notes: params.notes,
+      useLocalMode,
+    });
+
+    await loadData(true);
+    showToast('Pagamento confirmado e registrado!');
+    return receipt;
+  };
+
+  const handleSaveSettings = async (patch: Partial<AppSettings>) => {
+    await updateSettingsInDb(patch, useLocalMode);
+    await loadData(true);
+    showToast('Configurações salvas!');
+  };
+
+  const handleLogNotification = async (entry: {
+    client_id: string | null;
+    loan_id: string | null;
+    installment_id: string | null;
+    channel: 'push' | 'whatsapp' | 'system';
+    title: string;
+    message: string;
+    status: string;
+  }) => {
+    try {
+      await logNotificationInDb(entry, useLocalMode);
+      await loadData(true);
+    } catch {
+      // non-blocking log error
+    }
+  };
+
+  if (authChecking) {
+    return (
+      <div className="min-h-[100dvh] flex flex-col items-center justify-center gap-3 text-[var(--text-secondary)]">
+        <Loader2 className="h-8 w-8 animate-spin text-sky-400" />
+        <p className="text-xs font-semibold">Verificando sessão...</p>
+      </div>
+    );
+  }
+
+  if (isSupabaseConfigured && !localPreviewActive && !session) {
+    return <AuthPhoneScreen onAuthenticated={() => loadData(false)} />;
+  }
+
+  return (
+    <div className="min-h-[100dvh] w-full max-w-full overflow-x-hidden flex flex-col">
+      <TopNavbar
+        theme={currentTheme}
+        onToggleTheme={handleToggleTheme}
+        onOpenSearch={() => setSearchOpen(true)}
+        onOpenNotifications={() => setNotificationsOpen(true)}
+        alertCount={activeAlerts.length}
+        dataSource={snapshot?.source || (useLocalMode ? 'local_preview' : 'supabase')}
+        syncing={syncing}
+        userPhone={formattedUserPhone}
+        onSignOut={session ? handleSignOut : undefined}
+      />
+
+      <main className="mx-auto w-full max-w-2xl flex-1 px-3 pt-4 pb-24 sm:px-4 space-y-4">
+        {!isSupabaseConfigured && (
+          <SetupBanner
+            mode="missing_env"
+            onSeedDemo={handleSeedDemo}
+            onEnableLocalPreview={
+              !localPreviewActive ? () => setLocalPreviewActive(true) : undefined
+            }
+            seeding={seeding}
+          />
+        )}
+
+        {isSupabaseConfigured && dbError && (
+          <SetupBanner
+            mode="db_error"
+            errorMessage={dbError}
+            onSeedDemo={handleSeedDemo}
+            onEnableLocalPreview={() => setLocalPreviewActive(true)}
+            seeding={seeding}
+          />
+        )}
+
+        {loading ? (
+          <div className="flex flex-col items-center justify-center py-20 gap-3 text-[var(--text-secondary)]">
+            <Loader2 className="h-8 w-8 animate-spin text-sky-400" />
+            <p className="text-xs font-semibold">Sincronizando dados da sua sessão...</p>
+          </div>
+        ) : snapshot ? (
+          <>
+            {isSupabaseConfigured &&
+              !localPreviewActive &&
+              snapshot.clients.length === 0 && (
+                <SetupBanner
+                  mode="empty_db"
+                  onSeedDemo={handleSeedDemo}
+                  seeding={seeding}
+                />
+              )}
+
+            {activeTab === 'painel' && (
+              <PainelView
+                operatorName={snapshot.settings.display_name}
+                selectedMonth={selectedMonth}
+                onChangeMonth={setSelectedMonth}
+                clients={snapshot.clients}
+                loans={snapshot.loans}
+                installments={snapshot.installments}
+                payments={snapshot.payments}
+                onNavigateTab={(tab, mod) => {
+                  if (mod) setModalityFilter(mod);
+                  setActiveTab(tab);
+                }}
+              />
+            )}
+
+            {activeTab === 'clientes' && (
+              <ClientesView
+                clients={snapshot.clients}
+                loans={snapshot.loans}
+                installments={snapshot.installments}
+                payments={snapshot.payments}
+                selectedClientId={selectedClientId}
+                onSelectClientId={setSelectedClientId}
+                onSaveClient={handleSaveClient}
+                onDeleteClient={handleDeleteClient}
+                onOpenLoan={(loanId) => {
+                  setSelectedLoanId(loanId);
+                  setActiveTab('contratos');
+                }}
+                onCreateLoanForClient={(clientId) => {
+                  setNewLoanClientId(clientId);
+                  setNewLoanOpen(true);
+                }}
+              />
+            )}
+
+            {activeTab === 'contratos' && (
+              <ContratosView
+                clients={snapshot.clients}
+                loans={snapshot.loans}
+                installments={snapshot.installments}
+                payments={snapshot.payments}
+                modalityFilter={modalityFilter}
+                onChangeModalityFilter={setModalityFilter}
+                selectedLoanId={selectedLoanId}
+                onSelectLoanId={setSelectedLoanId}
+                onOpenNewLoan={() => {
+                  setNewLoanClientId(null);
+                  setNewLoanOpen(true);
+                }}
+                onOpenClientDetail={(clientId) => {
+                  setSelectedClientId(clientId);
+                  setActiveTab('clientes');
+                }}
+                onConfirmPayment={handleConfirmPayment}
+              />
+            )}
+
+            {activeTab === 'cobrancas' && (
+              <CobrancasView
+                clients={snapshot.clients}
+                loans={snapshot.loans}
+                installments={snapshot.installments}
+                payments={snapshot.payments}
+                onCharge={(target) => setChargeTarget(target)}
+                onOpenLoan={(loanId) => {
+                  setSelectedLoanId(loanId);
+                  setActiveTab('contratos');
+                }}
+              />
+            )}
+
+            {activeTab === 'relatorios' && (
+              <RelatoriosView
+                selectedMonth={selectedMonth}
+                onChangeMonth={setSelectedMonth}
+                settings={snapshot.settings}
+                clients={snapshot.clients}
+                loans={snapshot.loans}
+                installments={snapshot.installments}
+                payments={snapshot.payments}
+                onSaveSettings={handleSaveSettings}
+                onLogTestNotification={() =>
+                  handleLogNotification({
+                    client_id: null,
+                    loan_id: null,
+                    installment_id: null,
+                    channel: 'push',
+                    title: 'Teste de Notificação Push',
+                    message: 'Notificação disparada pela aba Relatórios & Configurações.',
+                    status: 'sent',
+                  })
+                }
+                userPhone={formattedUserPhone}
+                onSignOut={session ? handleSignOut : undefined}
+              />
+            )}
+          </>
+        ) : (
+          <div className="rounded-3xl app-surface p-6 text-center space-y-3">
+            <p className="text-sm font-semibold text-[var(--text-primary)]">
+              Não foi possível carregar os dados.
+            </p>
+            <button
+              type="button"
+              onClick={() => loadData(false)}
+              className="inline-flex items-center gap-1.5 rounded-2xl bg-sky-500 px-4 py-2 text-xs font-bold text-white"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Tentar Novamente
+            </button>
+          </div>
+        )}
+      </main>
+
+      <BottomNavBar
+        activeTab={activeTab}
+        onChangeTab={setActiveTab}
+        lateCollectionsCount={lateAlertsCount}
+      />
+
+      {snapshot && (
+        <>
+          <QuickSearchModal
+            open={searchOpen}
+            onClose={() => setSearchOpen(false)}
+            clients={snapshot.clients}
+            loans={snapshot.loans}
+            installments={snapshot.installments}
+            onSelectClient={(clientId) => {
+              setSelectedClientId(clientId);
+              setActiveTab('clientes');
+            }}
+            onSelectLoan={(loanId) => {
+              setSelectedLoanId(loanId);
+              setActiveTab('contratos');
+            }}
+          />
+
+          <NotificationsModal
+            open={notificationsOpen}
+            onClose={() => setNotificationsOpen(false)}
+            alerts={activeAlerts}
+            logs={snapshot.notifications}
+            onLogNotification={handleLogNotification}
+            onOpenLoan={(loanId) => {
+              setSelectedLoanId(loanId);
+              setActiveTab('contratos');
+            }}
+            onChargeAlert={(al) => {
+              setChargeTarget({
+                client: al.client,
+                loan: al.loan,
+                installment: al.installment,
+              });
+            }}
+          />
+
+          <NewLoanModal
+            open={newLoanOpen}
+            onClose={() => setNewLoanOpen(false)}
+            clients={snapshot.clients}
+            preselectedClientId={newLoanClientId}
+            onCreateLoan={handleCreateLoan}
+          />
+
+          <WhatsAppChargeModal
+            open={Boolean(chargeTarget)}
+            onClose={() => setChargeTarget(null)}
+            target={chargeTarget}
+            defaultPixKey={snapshot.settings.pix_key}
+            onLogWhatsApp={async (entry) => {
+              await handleLogNotification({
+                ...entry,
+                channel: 'whatsapp',
+                status: 'sent',
+              });
+            }}
+          />
+        </>
+      )}
+
+      {toast && (
+        <div className="fixed bottom-20 left-1/2 z-50 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 pointer-events-none">
+          <div
+            className={`rounded-2xl px-4 py-2.5 text-center text-xs font-bold text-white shadow-xl ${
+              toast.isError ? 'bg-rose-500' : 'bg-emerald-500'
+            }`}
+          >
+            {toast.text}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

@@ -1,0 +1,256 @@
+import React, { useEffect, useState } from 'react';
+import { FilePlus2 } from 'lucide-react';
+import type { Client, LoanModality } from '../types/database';
+import {
+  MODALITY_LABELS,
+  formatCurrency,
+  getTodayISO,
+  parseCurrencyInput,
+} from '../utils/finance';
+import { ModalDrawer } from './ui/ModalDrawer';
+
+interface NewLoanModalProps {
+  open: boolean;
+  onClose: () => void;
+  clients: Client[];
+  preselectedClientId?: string | null;
+  onCreateLoan: (payload: {
+    client_id: string;
+    modality: LoanModality;
+    title: string;
+    principal_amount: number;
+    interest_rate: number;
+    installments_count: number;
+    first_due_date: string;
+  }) => Promise<void>;
+}
+
+const MODALITIES: LoanModality[] = ['fixed_installments', 'open_credit', 'installment_sales'];
+
+export const NewLoanModal: React.FC<NewLoanModalProps> = ({
+  open,
+  onClose,
+  clients,
+  preselectedClientId,
+  onCreateLoan,
+}) => {
+  const [clientId, setClientId] = useState('');
+  const [modality, setModality] = useState<LoanModality>('fixed_installments');
+  const [title, setTitle] = useState('');
+  const [principal, setPrincipal] = useState('1000');
+  const [interestRate, setInterestRate] = useState('15');
+  const [installmentsCount, setInstallmentsCount] = useState('3');
+  const [firstDueDate, setFirstDueDate] = useState(getTodayISO());
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setClientId(preselectedClientId || clients[0]?.id || '');
+    setModality('fixed_installments');
+    setTitle('');
+    setPrincipal('1000');
+    setInterestRate('15');
+    setInstallmentsCount('3');
+    setFirstDueDate(getTodayISO());
+    setError(null);
+  }, [open, preselectedClientId, clients]);
+
+  const principalNum = parseCurrencyInput(principal);
+  const interestNum = parseCurrencyInput(interestRate);
+  const countNum = modality === 'open_credit' ? 1 : Math.max(1, Number(installmentsCount) || 1);
+  const totalInterest = (principalNum * interestNum) / 100;
+  const totalContract = principalNum + totalInterest;
+  const perInstallment = totalContract / countNum;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!clientId) {
+      setError('Selecione ou cadastre um cliente primeiro.');
+      return;
+    }
+    if (principalNum <= 0) {
+      setError('Informe o valor do capital emprestado.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await onCreateLoan({
+        client_id: clientId,
+        modality,
+        title: title.trim() || MODALITY_LABELS[modality],
+        principal_amount: principalNum,
+        interest_rate: interestNum,
+        installments_count: countNum,
+        first_due_date: firstDueDate,
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao criar contrato.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <ModalDrawer
+      open={open}
+      onClose={onClose}
+      title="Novo Contrato de Empréstimo"
+      subtitle="Gera automaticamente contrato e parcelas no Supabase"
+    >
+      <form onSubmit={handleSubmit} className="space-y-3.5">
+        <div>
+          <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+            Cliente *
+          </label>
+          <select
+            value={clientId}
+            onChange={(e) => setClientId(e.target.value)}
+            required
+            className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+          >
+            {clients.length === 0 ? (
+              <option value="">Cadastre um cliente primeiro</option>
+            ) : (
+              clients.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))
+            )}
+          </select>
+        </div>
+
+        <div>
+          <label className="mb-1.5 block text-xs font-semibold text-[var(--text-secondary)]">
+            Modalidade
+          </label>
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+            {MODALITIES.map((mod) => {
+              const active = modality === mod;
+              return (
+                <button
+                  key={mod}
+                  type="button"
+                  onClick={() => setModality(mod)}
+                  className={`rounded-2xl border px-3 py-2 text-left text-xs font-bold transition ${
+                    active
+                      ? 'border-sky-500 bg-sky-500/15 text-sky-400'
+                      : 'border-[var(--border-subtle)] app-elevated text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {MODALITY_LABELS[mod]}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+            Descrição / Título do Contrato
+          </label>
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Ex.: Capital de giro, Venda de equipamento..."
+            className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+              Capital (R$) *
+            </label>
+            <input
+              type="text"
+              inputMode="decimal"
+              value={principal}
+              onChange={(e) => setPrincipal(e.target.value)}
+              required
+              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm font-bold tabular-nums text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+              Taxa de Juros (%)
+            </label>
+            <input
+              type="text"
+              inputMode="decimal"
+              value={interestRate}
+              onChange={(e) => setInterestRate(e.target.value)}
+              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm font-bold tabular-nums text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+              Qtd. Parcelas
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={60}
+              disabled={modality === 'open_credit'}
+              value={modality === 'open_credit' ? 1 : installmentsCount}
+              onChange={(e) => setInstallmentsCount(e.target.value)}
+              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm font-bold text-[var(--text-primary)] disabled:opacity-50 focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+              1º Vencimento
+            </label>
+            <input
+              type="date"
+              value={firstDueDate}
+              onChange={(e) => setFirstDueDate(e.target.value)}
+              required
+              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5 text-xs font-semibold text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="rounded-2xl bg-sky-500/10 border border-sky-500/20 p-3 flex items-center justify-between text-xs">
+          <div>
+            <p className="text-[var(--text-secondary)]">Total com juros</p>
+            <p className="text-sm font-extrabold tabular-nums text-[var(--text-primary)]">
+              {formatCurrency(totalContract)}
+            </p>
+          </div>
+          <div className="text-right">
+            <p className="text-[var(--text-secondary)]">Valor por parcela</p>
+            <p className="text-sm font-extrabold tabular-nums text-sky-400">
+              {countNum}x {formatCurrency(perInstallment)}
+            </p>
+          </div>
+        </div>
+
+        {error && (
+          <p className="rounded-xl bg-rose-500/15 px-3 py-2 text-xs font-medium text-rose-400">
+            {error}
+          </p>
+        )}
+
+        <button
+          type="submit"
+          disabled={submitting || clients.length === 0}
+          className="flex w-full items-center justify-center gap-2 rounded-2xl bg-sky-500 py-3 text-xs font-bold text-white shadow-md shadow-sky-500/20 hover:bg-sky-600 transition disabled:opacity-60"
+        >
+          <FilePlus2 className="h-4 w-4" />
+          {submitting ? 'Criando Contrato...' : 'Criar Contrato'}
+        </button>
+      </form>
+    </ModalDrawer>
+  );
+};
