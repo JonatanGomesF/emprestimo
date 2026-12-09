@@ -3,6 +3,21 @@ import { createClient, type SupabaseClient, type User } from '@supabase/supabase
 
 export const ADMIN_EMAIL = 'jonatan.jc1919@gmail.com';
 export const ACCESS_PRICE_BRL = 40;
+export const SUBSCRIPTION_DAYS = 30;
+
+export function isSubscriptionStillActive(
+  subRow: Record<string, unknown> | null | undefined
+): boolean {
+  if (!subRow || subRow.status !== 'active') return false;
+  const exp = subRow.subscription_expires_at;
+  if (!exp) return true;
+  const ts = Date.parse(String(exp));
+  return Number.isFinite(ts) && ts > Date.now();
+}
+
+export function computeNext30DaysISO(): string {
+  return new Date(Date.now() + SUBSCRIPTION_DAYS * 86400_000).toISOString();
+}
 
 export function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;

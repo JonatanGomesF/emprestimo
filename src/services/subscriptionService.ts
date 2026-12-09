@@ -74,6 +74,32 @@ export async function fetchUserAccessStatus(
   const sub = data as UserSubscription;
 
   if (sub.status === 'active') {
+    const expiresIso =
+      sub.subscription_expires_at ||
+      (sub.paid_at
+        ? new Date(Date.parse(sub.paid_at) + 30 * 86400_000).toISOString()
+        : null);
+
+    if (expiresIso) {
+      const diff = Date.parse(expiresIso) - Date.now();
+      if (!Number.isFinite(diff) || diff <= 0) {
+        return {
+          hasAccess: false,
+          isAdmin: false,
+          status: 'expired',
+          trialRemainingLabel: null,
+          subscription: sub,
+        };
+      }
+      return {
+        hasAccess: true,
+        isAdmin: false,
+        status: 'active',
+        trialRemainingLabel: formatRemainingDuration(diff),
+        subscription: { ...sub, subscription_expires_at: expiresIso },
+      };
+    }
+
     return {
       hasAccess: true,
       isAdmin: false,

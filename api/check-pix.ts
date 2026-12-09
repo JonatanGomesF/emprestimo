@@ -2,9 +2,11 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   ACCESS_PRICE_BRL,
   ADMIN_EMAIL,
+  computeNext30DaysISO,
   createSupabaseAdmin,
   fetchMercadoPagoPayment,
   getServerConfig,
+  isSubscriptionStillActive,
   readJsonBody,
   sendJson,
   verifySupabaseCaller,
@@ -45,7 +47,7 @@ export default async function handler(
       .eq('user_id', user.id)
       .maybeSingle();
 
-    if (subRow?.status === 'active') {
+    if (isSubscriptionStillActive(subRow)) {
       return sendJson(res, 200, { paid: true, status: 'active' });
     }
 
@@ -58,8 +60,20 @@ export default async function handler(
     if (!requestedPaymentId) {
       return sendJson(res, 200, {
         paid: false,
-        status: subRow?.status || 'expired',
+        status: 'expired',
         mpStatus: 'none',
+      });
+    }
+
+    // Do not reuse an old payment ID from a previously active (now expired) 30-day cycle
+    if (
+      subRow?.status === 'active' &&
+      String(requestedPaymentId) === String(subRow.mp_payment_id)
+    ) {
+      return sendJson(res, 200, {
+        paid: false,
+        status: 'expired',
+        mpStatus: 'expired_cycle',
       });
     }
 
@@ -88,6 +102,7 @@ export default async function handler(
             email: user.email || '',
             status: 'active',
             paid_at: new Date().toISOString(),
+            subscription_expires_at: computeNext30DaysISO(),
             amount_paid: Number(mpPayment.transaction_amount),
             mp_payment_id: String(mpPayment.id),
           },
@@ -103,7 +118,7 @@ export default async function handler(
 
     return sendJson(res, 200, {
       paid: false,
-      status: subRow?.status || 'expired',
+      status: subRow?.status === 'trial' ? 'trial' : 'expired',
       mpStatus: mpPayment.status,
     });
   } catch (err) {

@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   ACCESS_PRICE_BRL,
   ADMIN_EMAIL,
+  computeNext30DaysISO,
   createSupabaseAdmin,
   readJsonBody,
   sendJson,
@@ -64,6 +65,8 @@ export default async function handler(
               : (sub?.status as string | undefined) || 'expired',
             trial_ends_at: (sub?.trial_ends_at as string | undefined) || null,
             paid_at: (sub?.paid_at as string | undefined) || null,
+            subscription_expires_at:
+              (sub?.subscription_expires_at as string | undefined) || null,
             amount_paid:
               sub?.amount_paid !== undefined && sub?.amount_paid !== null
                 ? Number(sub.amount_paid)
@@ -123,6 +126,7 @@ export default async function handler(
           status: 'trial',
           trial_ends_at: new Date(now + days * 86400_000).toISOString(),
           paid_at: null,
+          subscription_expires_at: null,
           amount_paid: null,
         };
       } else if (action === 'activate') {
@@ -131,6 +135,7 @@ export default async function handler(
           email: targetUser.email || targetEmail,
           status: 'active',
           paid_at: new Date(now).toISOString(),
+          subscription_expires_at: computeNext30DaysISO(),
           amount_paid: ACCESS_PRICE_BRL,
         };
       } else if (action === 'revoke') {
@@ -140,6 +145,7 @@ export default async function handler(
           status: 'expired',
           trial_ends_at: new Date(now - 1000).toISOString(),
           paid_at: null,
+          subscription_expires_at: null,
           amount_paid: null,
         };
       } else {

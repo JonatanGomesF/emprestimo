@@ -3,10 +3,12 @@ import {
   ACCESS_PRICE_BRL,
   ADMIN_EMAIL,
   type MercadoPagoPaymentResponse,
+  computeNext30DaysISO,
   createSupabaseAdmin,
   fetchMercadoPagoPayment,
   getRequestOrigin,
   getServerConfig,
+  isSubscriptionStillActive,
   sendJson,
   verifySupabaseCaller,
 } from './_shared.js';
@@ -47,12 +49,12 @@ export default async function handler(
       .eq('user_id', user.id)
       .maybeSingle();
 
-    if (subRow?.status === 'active') {
+    if (isSubscriptionStillActive(subRow)) {
       return sendJson(res, 200, { alreadyActive: true });
     }
 
-    // Reuse existing pending Pix created recently (< 20 minutes) or check if already approved
-    if (subRow?.mp_payment_id) {
+    // Reuse existing pending Pix created recently (< 20 minutes) only if not from an old expired active cycle
+    if (subRow?.mp_payment_id && subRow.status !== 'active') {
       try {
         const existingMp = await fetchMercadoPagoPayment(
           String(subRow.mp_payment_id),
@@ -62,11 +64,13 @@ export default async function handler(
           existingMp.status === 'approved' &&
           Number(existingMp.transaction_amount) >= ACCESS_PRICE_BRL
         ) {
+          const nowIso = new Date().toISOString();
           await supabaseAdmin
             .from('subscriptions')
             .update({
               status: 'active',
-              paid_at: new Date().toISOString(),
+              paid_at: nowIso,
+              subscription_expires_at: computeNext30DaysISO(),
               amount_paid: Number(existingMp.transaction_amount),
             })
             .eq('user_id', user.id);
@@ -139,11 +143,12 @@ export default async function handler(
       });
     }
 
+    const nextPendingStatus = subRow?.status === 'trial' ? 'trial' : 'expired';
     await supabaseAdmin.from('subscriptions').upsert(
       {
         user_id: user.id,
         email: user.email || '',
-        status: subRow?.status || 'expired',
+        status: nextPendingStatus,
         trial_ends_at: subRow?.trial_ends_at || new Date().toISOString(),
         mp_payment_id: String(mpData.id),
         mp_qr_code: qrCode,

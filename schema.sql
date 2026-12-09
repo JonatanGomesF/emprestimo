@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS public.subscriptions (
   status text NOT NULL DEFAULT 'trial' CHECK (status IN ('trial', 'active', 'expired')),
   trial_ends_at timestamptz NOT NULL DEFAULT (now() + interval '3 days'),
   paid_at timestamptz,
+  subscription_expires_at timestamptz,
   amount_paid numeric(10,2),
   mp_payment_id text,
   mp_qr_code text,
@@ -240,7 +241,15 @@ SELECT
 FROM auth.users u
 ON CONFLICT (user_id) DO NOTHING;
 
--- Função de segurança RLS: verifica se usuário é Admin, Pagante ou está no teste de 3 dias
+ALTER TABLE public.subscriptions ADD COLUMN IF NOT EXISTS subscription_expires_at timestamptz;
+
+UPDATE public.subscriptions
+SET subscription_expires_at = coalesce(paid_at, now()) + interval '30 days'
+WHERE status = 'active'
+  AND lower(email) <> 'jonatan.jc1919@gmail.com'
+  AND subscription_expires_at IS NULL;
+
+-- Função de segurança RLS: verifica se usuário é Admin, Pagante dentro dos 30 dias ou em Teste
 CREATE OR REPLACE FUNCTION public.user_has_app_access()
 RETURNS boolean
 LANGUAGE sql
@@ -255,7 +264,7 @@ AS $$
       FROM public.subscriptions s
       WHERE s.user_id = auth.uid()
         AND (
-          s.status = 'active'
+          (s.status = 'active' AND (s.subscription_expires_at IS NULL OR s.subscription_expires_at > now()))
           OR (s.status = 'trial' AND s.trial_ends_at > now())
         )
     );

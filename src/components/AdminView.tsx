@@ -21,6 +21,7 @@ export interface AdminUserRecord {
   status: 'active' | 'trial' | 'expired';
   trial_ends_at: string | null;
   paid_at: string | null;
+  subscription_expires_at?: string | null;
   amount_paid: number | null;
 }
 
@@ -116,7 +117,12 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
 
   const stats = useMemo(() => {
     const nonAdmin = users.filter((u) => !u.is_admin);
-    const active = nonAdmin.filter((u) => u.status === 'active').length;
+    const active = nonAdmin.filter(
+      (u) =>
+        u.status === 'active' &&
+        (!u.subscription_expires_at ||
+          Date.parse(u.subscription_expires_at) > Date.now())
+    ).length;
     const trial = nonAdmin.filter(
       (u) =>
         u.status === 'trial' &&
@@ -312,9 +318,13 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
               u.status === 'trial' &&
               u.trial_ends_at &&
               Date.parse(u.trial_ends_at) > Date.now();
+            const activeValid =
+              u.status === 'active' &&
+              (!u.subscription_expires_at ||
+                Date.parse(u.subscription_expires_at) > Date.now());
             const effectiveStatus = u.is_admin
               ? 'admin'
-              : u.status === 'active'
+              : activeValid
               ? 'active'
               : trialValid
               ? 'trial'
@@ -361,7 +371,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ accessToken }) => {
                     {effectiveStatus === 'active' && u.paid_at && !u.is_admin && (
                       <p className="mt-0.5 flex items-center gap-1 text-[11px] text-emerald-400">
                         <CheckCircle2 className="h-3 w-3 shrink-0" />
-                        Liberado em {formatDateBR(u.paid_at)}
+                        Pago em {formatDateBR(u.paid_at)}
+                        {u.subscription_expires_at
+                          ? ` • Expira em ${formatDateBR(u.subscription_expires_at)}`
+                          : ''}
                       </p>
                     )}
                   </div>

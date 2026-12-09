@@ -39,12 +39,17 @@ export const PaywallPixScreen: React.FC<PaywallPixScreenProps> = ({
   onPaymentConfirmed,
   onSignOut,
 }) => {
-  const [paymentId, setPaymentId] = useState<string>(
-    subscription?.mp_payment_id || ''
+  const canReusePendingQr = Boolean(
+    subscription && subscription.status !== 'active' && subscription.mp_qr_code
   );
-  const [qrCode, setQrCode] = useState<string>(subscription?.mp_qr_code || '');
+  const [paymentId, setPaymentId] = useState<string>(
+    canReusePendingQr ? subscription?.mp_payment_id || '' : ''
+  );
+  const [qrCode, setQrCode] = useState<string>(
+    canReusePendingQr ? subscription?.mp_qr_code || '' : ''
+  );
   const [qrCodeBase64, setQrCodeBase64] = useState<string>(
-    subscription?.mp_qr_code_base64 || ''
+    canReusePendingQr ? subscription?.mp_qr_code_base64 || '' : ''
   );
   const [creating, setCreating] = useState(false);
   const [checking, setChecking] = useState(false);

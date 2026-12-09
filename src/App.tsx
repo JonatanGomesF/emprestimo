@@ -14,6 +14,7 @@ import { PaywallPixScreen } from './components/PaywallPixScreen';
 import { QuickSearchModal } from './components/QuickSearchModal';
 import { RelatoriosView } from './components/RelatoriosView';
 import { SetupBanner } from './components/SetupBanner';
+import { SubscriptionCountdownBanner } from './components/SubscriptionCountdownBanner';
 import { TrialCountdownBanner } from './components/TrialCountdownBanner';
 import {
   WhatsAppChargeModal,
@@ -487,6 +488,17 @@ export function App() {
             <TrialCountdownBanner
               trialEndsAt={accessEval.subscription.trial_ends_at}
               onPayWithPix={() => setOpenPaywallVoluntarily(true)}
+              onExpired={verifyAccess}
+            />
+          )}
+
+        {/* Live 30-day Subscription Countdown Banner (for paid non-admin users) */}
+        {accessEval &&
+          !accessEval.isAdmin &&
+          accessEval.status === 'active' &&
+          accessEval.subscription?.subscription_expires_at && (
+            <SubscriptionCountdownBanner
+              expiresAt={accessEval.subscription.subscription_expires_at}
               onExpired={verifyAccess}
             />
           )}

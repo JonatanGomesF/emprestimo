@@ -28,6 +28,7 @@ export interface UserSubscription {
   status: SubscriptionStatus;
   trial_ends_at: string;
   paid_at: string | null;
+  subscription_expires_at?: string | null;
   amount_paid: number | null;
   mp_payment_id: string | null;
   mp_qr_code: string | null;
