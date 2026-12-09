@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { FilePlus2 } from 'lucide-react';
+import { CalendarDays, FilePlus2 } from 'lucide-react';
 import type { Client, LoanModality } from '../types/database';
 import {
   MODALITY_LABELS,
+  addDaysISO,
+  addMonthsISO,
   formatCurrency,
   getTodayISO,
   parseCurrencyInput,
@@ -22,10 +24,15 @@ interface NewLoanModalProps {
     interest_rate: number;
     installments_count: number;
     first_due_date: string;
+    installment_due_dates: string[];
   }) => Promise<void>;
 }
 
 const MODALITIES: LoanModality[] = ['fixed_installments', 'open_credit', 'installment_sales'];
+
+function buildMonthlyDates(baseDate: string, count: number): string[] {
+  return Array.from({ length: count }, (_, idx) => addMonthsISO(baseDate, idx));
+}
 
 export const NewLoanModal: React.FC<NewLoanModalProps> = ({
   open,
@@ -40,28 +47,83 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
   const [principal, setPrincipal] = useState('1000');
   const [interestRate, setInterestRate] = useState('15');
   const [installmentsCount, setInstallmentsCount] = useState('3');
-  const [firstDueDate, setFirstDueDate] = useState(getTodayISO());
+  const [dueDates, setDueDates] = useState<string[]>(() =>
+    buildMonthlyDates(getTodayISO(), 3)
+  );
+  const [editedIndices, setEditedIndices] = useState<Set<number>>(() => new Set());
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    const today = getTodayISO();
     setClientId(preselectedClientId || clients[0]?.id || '');
     setModality('fixed_installments');
     setTitle('');
     setPrincipal('1000');
     setInterestRate('15');
     setInstallmentsCount('3');
-    setFirstDueDate(getTodayISO());
+    setDueDates(buildMonthlyDates(today, 3));
+    setEditedIndices(new Set());
     setError(null);
   }, [open, preselectedClientId, clients]);
 
   const principalNum = parseCurrencyInput(principal);
   const interestNum = parseCurrencyInput(interestRate);
-  const countNum = modality === 'open_credit' ? 1 : Math.max(1, Number(installmentsCount) || 1);
+  const countNum =
+    modality === 'open_credit'
+      ? 1
+      : Math.min(60, Math.max(1, Number(installmentsCount) || 1));
   const totalInterest = (principalNum * interestNum) / 100;
   const totalContract = principalNum + totalInterest;
   const perInstallment = totalContract / countNum;
+
+  const visibleDueDates = Array.from({ length: countNum }, (_, idx) => {
+    if (dueDates[idx]) return dueDates[idx];
+    const base = dueDates[0] || getTodayISO();
+    return addMonthsISO(base, idx);
+  });
+
+  const handleCountChange = (raw: string) => {
+    setInstallmentsCount(raw);
+    const nextCount = Math.min(60, Math.max(1, Number(raw) || 1));
+    const base = dueDates[0] || getTodayISO();
+    setDueDates((prev) =>
+      Array.from({ length: nextCount }, (_, idx) => prev[idx] || addMonthsISO(base, idx))
+    );
+  };
+
+  const handleDateChange = (idx: number, value: string) => {
+    if (!value) return;
+    setEditedIndices((prev) => {
+      const next = new Set(prev);
+      next.add(idx);
+      return next;
+    });
+
+    setDueDates((prev) => {
+      const next = Array.from({ length: countNum }, (_, i) => prev[i] || addMonthsISO(value, i));
+      next[idx] = value;
+      // When changing 1st due date, automatically shift subsequent dates not manually edited
+      if (idx === 0) {
+        for (let i = 1; i < countNum; i++) {
+          if (!editedIndices.has(i)) {
+            next[i] = addMonthsISO(value, i);
+          }
+        }
+      }
+      return next;
+    });
+  };
+
+  const applyIntervalPreset = (daysStep: number | 'month') => {
+    const base = visibleDueDates[0] || getTodayISO();
+    const generated = Array.from({ length: countNum }, (_, idx) =>
+      daysStep === 'month' ? addMonthsISO(base, idx) : addDaysISO(base, idx * daysStep)
+    );
+    setDueDates(generated);
+    setEditedIndices(new Set());
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,6 +136,10 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
       setError('Informe o valor do capital emprestado.');
       return;
     }
+    if (visibleDueDates.some((d) => !d)) {
+      setError('Preencha todas as datas de vencimento das parcelas.');
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -84,7 +150,8 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
         principal_amount: principalNum,
         interest_rate: interestNum,
         installments_count: countNum,
-        first_due_date: firstDueDate,
+        first_due_date: visibleDueDates[0],
+        installment_due_dates: visibleDueDates,
       });
       onClose();
     } catch (err) {
@@ -162,9 +229,9 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
           />
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5">
+        <div className="grid grid-cols-3 gap-2">
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+            <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)] truncate">
               Capital (R$) *
             </label>
             <input
@@ -173,28 +240,26 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
               value={principal}
               onChange={(e) => setPrincipal(e.target.value)}
               required
-              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm font-bold tabular-nums text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5 text-sm font-bold tabular-nums text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
             />
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
-              Taxa de Juros (%)
+            <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)] truncate">
+              Juros (%)
             </label>
             <input
               type="text"
               inputMode="decimal"
               value={interestRate}
               onChange={(e) => setInterestRate(e.target.value)}
-              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm font-bold tabular-nums text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5 text-sm font-bold tabular-nums text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
             />
           </div>
-        </div>
 
-        <div className="grid grid-cols-2 gap-2.5">
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
-              Qtd. Parcelas
+            <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)] truncate">
+              Parcelas
             </label>
             <input
               type="number"
@@ -202,22 +267,63 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
               max={60}
               disabled={modality === 'open_credit'}
               value={modality === 'open_credit' ? 1 : installmentsCount}
-              onChange={(e) => setInstallmentsCount(e.target.value)}
-              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm font-bold text-[var(--text-primary)] disabled:opacity-50 focus:border-sky-500 focus:outline-none"
+              onChange={(e) => handleCountChange(e.target.value)}
+              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5 text-sm font-bold text-[var(--text-primary)] disabled:opacity-50 focus:border-sky-500 focus:outline-none"
             />
           </div>
+        </div>
 
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
-              1º Vencimento
-            </label>
-            <input
-              type="date"
-              value={firstDueDate}
-              onChange={(e) => setFirstDueDate(e.target.value)}
-              required
-              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5 text-xs font-semibold text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
-            />
+        {/* Vencimentos individuais por parcela */}
+        <div className="rounded-2xl app-elevated p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+              <CalendarDays className="h-3.5 w-3.5 text-sky-400" />
+              Datas de Vencimento
+            </span>
+
+            {countNum > 1 && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => applyIntervalPreset(10)}
+                  className="rounded-lg app-pill px-2 py-0.5 text-[10px] font-semibold text-sky-400 hover:opacity-80"
+                >
+                  +10 dias
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyIntervalPreset('month')}
+                  className="rounded-lg app-pill px-2 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  Mensal
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div
+            className={`grid gap-2 ${
+              countNum === 1
+                ? 'grid-cols-1'
+                : countNum === 2
+                ? 'grid-cols-2'
+                : 'grid-cols-1 sm:grid-cols-3'
+            }`}
+          >
+            {visibleDueDates.map((dateValue, idx) => (
+              <div key={idx} className="min-w-0">
+                <label className="mb-1 block text-[11px] font-semibold text-[var(--text-secondary)]">
+                  {idx + 1}º Vencimento
+                </label>
+                <input
+                  type="date"
+                  value={dateValue}
+                  onChange={(e) => handleDateChange(idx, e.target.value)}
+                  required
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs font-semibold text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+            ))}
           </div>
         </div>
 

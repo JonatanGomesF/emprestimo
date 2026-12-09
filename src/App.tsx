@@ -251,6 +251,7 @@ export function App() {
     interest_rate: number;
     installments_count: number;
     first_due_date: string;
+    installment_due_dates: string[];
   }) => {
     await createLoanInDb(payload, useLocalMode);
     await loadData(true);

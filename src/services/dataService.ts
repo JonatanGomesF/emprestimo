@@ -436,6 +436,7 @@ export interface CreateLoanPayload {
   interest_rate: number;
   installments_count: number;
   first_due_date: string;
+  installment_due_dates?: string[];
   late_fee_percent?: number;
   daily_interest_percent?: number;
 }
@@ -455,8 +456,15 @@ export async function createLoanInDb(
       : Number((totalInterest / count).toFixed(2));
 
   const loanId = crypto.randomUUID();
-  const referenceMonth = payload.first_due_date.slice(0, 7);
   const today = getTodayISO();
+
+  const resolvedDates = Array.from({ length: count }, (_, idx) => {
+    const custom = payload.installment_due_dates?.[idx];
+    return custom || addMonthsISO(payload.first_due_date, idx);
+  });
+  const earliestDueDate = [...resolvedDates].sort()[0] || payload.first_due_date;
+  const referenceMonth = earliestDueDate.slice(0, 7);
+  const hasAnyLate = resolvedDates.some((d) => d < today);
 
   const newLoan: Loan = {
     id: loanId,
@@ -468,14 +476,13 @@ export async function createLoanInDb(
     late_fee_percent: payload.late_fee_percent ?? 2,
     daily_interest_percent: payload.daily_interest_percent ?? 0.333,
     installments_count: count,
-    status: payload.first_due_date < today ? 'late' : 'active',
-    due_date: payload.first_due_date,
+    status: hasAnyLate ? 'late' : 'active',
+    due_date: earliestDueDate,
     reference_month: referenceMonth,
     created_at: new Date().toISOString(),
   };
 
-  const generatedInstallments: Installment[] = Array.from({ length: count }, (_, idx) => {
-    const due = addMonthsISO(payload.first_due_date, idx);
+  const generatedInstallments: Installment[] = resolvedDates.map((due, idx) => {
     const isLast = idx === count - 1;
     const pSlice = isLast
       ? Number((payload.principal_amount - principalPerInst * (count - 1)).toFixed(2))
