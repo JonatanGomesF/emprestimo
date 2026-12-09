@@ -166,7 +166,8 @@ CREATE TRIGGER trg_subscriptions_updated_at
   FOR EACH ROW
   EXECUTE FUNCTION public.set_updated_at();
 
--- Trigger para NOVOS cadastros: 3 dias de teste gratuito (Admin jonatan.jc1919@gmail.com liberado)
+-- Trigger para NOVOS cadastros: iniciam bloqueados ('expired') aguardando pagamento Pix
+-- ou liberação manual de teste gratuito pelo Admin (jonatan.jc1919@gmail.com).
 CREATE OR REPLACE FUNCTION public.handle_new_user_subscription()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -189,8 +190,8 @@ BEGIN
   VALUES (
     NEW.id,
     coalesce(NEW.email, ''),
-    CASE WHEN v_is_admin THEN 'active' ELSE 'trial' END,
-    CASE WHEN v_is_admin THEN now() + interval '100 years' ELSE now() + interval '3 days' END,
+    CASE WHEN v_is_admin THEN 'active' ELSE 'expired' END,
+    CASE WHEN v_is_admin THEN now() + interval '100 years' ELSE coalesce(NEW.created_at, now()) END,
     CASE WHEN v_is_admin THEN now() ELSE NULL END,
     CASE WHEN v_is_admin THEN 0 ELSE NULL END
   )

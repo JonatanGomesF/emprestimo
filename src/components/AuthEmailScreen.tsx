@@ -110,11 +110,49 @@ export const AuthEmailScreen: React.FC<AuthEmailScreenProps> = ({
 
     setLoading(true);
     try {
+      let createdViaApi = false;
+      try {
+        const apiRes = await fetch('/api/signup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: cleanEmail,
+            password,
+            displayName: displayName.trim() || 'Gestor Financeiro',
+          }),
+        });
+        if (apiRes.ok) {
+          createdViaApi = true;
+        } else if (apiRes.status !== 404) {
+          const errPayload = (await apiRes.json().catch(() => ({}))) as {
+            error?: string;
+          };
+          throw new Error(errPayload.error || 'Erro ao criar conta.');
+        }
+      } catch (apiErr) {
+        if (apiErr instanceof Error && apiErr.message !== 'Failed to fetch') {
+          throw apiErr;
+        }
+      }
+
+      if (createdViaApi) {
+        const { data: loginData, error: loginErr } =
+          await supabase.auth.signInWithPassword({
+            email: cleanEmail,
+            password,
+          });
+        if (loginErr) throw loginErr;
+        if (loginData.session) {
+          onAuthenticated();
+          return;
+        }
+      }
+
+      // Fallback when running without /api/signup (e.g. local Vite dev)
       const { data, error: signUpErr } = await supabase.auth.signUp({
         email: cleanEmail,
         password,
         options: {
-          emailRedirectTo: window.location.origin,
           data: {
             display_name: displayName.trim() || 'Gestor Financeiro',
           },
@@ -125,11 +163,9 @@ export const AuthEmailScreen: React.FC<AuthEmailScreenProps> = ({
       if (data.session) {
         onAuthenticated();
       } else {
-        setInfo(
-          'Cadastro realizado! Enviamos um link de confirmação para o seu e-mail. Confirme para entrar.'
+        setError(
+          'Conta criada, mas o login automático exige desativar "Confirm email" no painel do Supabase (Authentication → Providers → Email).'
         );
-        setPassword('');
-        setConfirmPassword('');
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao criar conta.';

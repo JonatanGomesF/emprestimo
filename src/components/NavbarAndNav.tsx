@@ -8,13 +8,20 @@ import {
   MessageCircle,
   Moon,
   Search,
+  Shield,
   Sun,
   Users,
   Wallet,
 } from 'lucide-react';
 import type { ThemeMode } from '../types/database';
 
-export type AppTab = 'painel' | 'clientes' | 'contratos' | 'cobrancas' | 'relatorios';
+export type AppTab =
+  | 'painel'
+  | 'clientes'
+  | 'contratos'
+  | 'cobrancas'
+  | 'relatorios'
+  | 'admin';
 
 interface TopNavbarProps {
   theme: ThemeMode;
@@ -131,9 +138,10 @@ interface BottomNavBarProps {
   activeTab: AppTab;
   onChangeTab: (tab: AppTab) => void;
   lateCollectionsCount: number;
+  isAdmin?: boolean;
 }
 
-const NAV_ITEMS: Array<{
+const BASE_NAV_ITEMS: Array<{
   id: AppTab;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -149,14 +157,23 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
   activeTab,
   onChangeTab,
   lateCollectionsCount,
+  isAdmin = false,
 }) => {
+  const navItems = isAdmin
+    ? [...BASE_NAV_ITEMS, { id: 'admin' as AppTab, label: 'Admin', icon: Shield }]
+    : BASE_NAV_ITEMS;
+
   return (
     <nav
       aria-label="Navegação principal"
       className="fixed bottom-0 left-0 right-0 z-30 app-nav-blur border-t border-[var(--border-subtle)] safe-bottom"
     >
-      <div className="mx-auto grid w-full max-w-2xl grid-cols-5 px-1 pt-1.5 pb-1">
-        {NAV_ITEMS.map((item) => {
+      <div
+        className={`mx-auto grid w-full max-w-2xl px-1 pt-1.5 pb-1 ${
+          isAdmin ? 'grid-cols-6' : 'grid-cols-5'
+        }`}
+      >
+        {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
           return (
@@ -166,13 +183,19 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
               onClick={() => onChangeTab(item.id)}
               className={`relative flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-2xl py-1.5 px-1 transition ${
                 active
-                  ? 'text-sky-400'
+                  ? item.id === 'admin'
+                    ? 'text-amber-400'
+                    : 'text-sky-400'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
               }`}
             >
               <div
-                className={`relative flex h-7 w-11 items-center justify-center rounded-xl transition ${
-                  active ? 'bg-sky-500/15' : ''
+                className={`relative flex h-7 w-10 items-center justify-center rounded-xl transition ${
+                  active
+                    ? item.id === 'admin'
+                      ? 'bg-amber-500/15'
+                      : 'bg-sky-500/15'
+                    : ''
                 }`}
               >
                 <Icon className="h-4.5 w-4.5" />

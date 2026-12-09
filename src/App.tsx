@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { Clock, Loader2, RefreshCw, Sparkles } from 'lucide-react';
+import { Loader2, RefreshCw } from 'lucide-react';
+import { AdminView } from './components/AdminView';
 import { AuthEmailScreen } from './components/AuthEmailScreen';
 import { ClientesView } from './components/ClientesView';
 import { CobrancasView } from './components/CobrancasView';
@@ -13,6 +14,7 @@ import { PaywallPixScreen } from './components/PaywallPixScreen';
 import { QuickSearchModal } from './components/QuickSearchModal';
 import { RelatoriosView } from './components/RelatoriosView';
 import { SetupBanner } from './components/SetupBanner';
+import { TrialCountdownBanner } from './components/TrialCountdownBanner';
 import {
   WhatsAppChargeModal,
   type ChargeTarget,
@@ -477,28 +479,17 @@ export function App() {
       />
 
       <main className="mx-auto w-full max-w-2xl flex-1 px-3 pt-4 pb-24 sm:px-4 space-y-4">
-        {/* Trial Countdown Banner (only for non-admin users during 3-day trial) */}
-        {accessEval && !accessEval.isAdmin && accessEval.status === 'trial' && (
-          <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 px-3.5 py-2.5 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Clock className="h-4 w-4 shrink-0 text-amber-400" />
-              <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                Teste grátis: restam{' '}
-                <span className="font-extrabold text-amber-400">
-                  {accessEval.trialRemainingLabel}
-                </span>
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setOpenPaywallVoluntarily(true)}
-              className="flex shrink-0 items-center gap-1 rounded-xl bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-amber-400 transition"
-            >
-              <Sparkles className="h-3 w-3" />
-              Ativar (R$ 40)
-            </button>
-          </div>
-        )}
+        {/* Live Trial Countdown Banner (only for non-admin users in trial granted by Admin) */}
+        {accessEval &&
+          !accessEval.isAdmin &&
+          accessEval.status === 'trial' &&
+          accessEval.subscription?.trial_ends_at && (
+            <TrialCountdownBanner
+              trialEndsAt={accessEval.subscription.trial_ends_at}
+              onPayWithPix={() => setOpenPaywallVoluntarily(true)}
+              onExpired={verifyAccess}
+            />
+          )}
 
         {!isSupabaseConfigured && (
           <SetupBanner
@@ -636,6 +627,10 @@ export function App() {
                 onSignOut={session ? handleSignOut : undefined}
               />
             )}
+
+            {activeTab === 'admin' && accessEval?.isAdmin && session && (
+              <AdminView accessToken={session.access_token} />
+            )}
           </>
         ) : (
           <div className="rounded-3xl app-surface p-6 text-center space-y-3">
@@ -658,6 +653,7 @@ export function App() {
         activeTab={activeTab}
         onChangeTab={setActiveTab}
         lateCollectionsCount={lateAlertsCount}
+        isAdmin={Boolean(accessEval?.isAdmin)}
       />
 
       {snapshot && (
