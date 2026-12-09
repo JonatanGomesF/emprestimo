@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { Loader2, RefreshCw } from 'lucide-react';
+import { Clock, Loader2, RefreshCw, Sparkles } from 'lucide-react';
 import { AuthEmailScreen } from './components/AuthEmailScreen';
 import { ClientesView } from './components/ClientesView';
 import { CobrancasView } from './components/CobrancasView';
@@ -9,6 +9,7 @@ import { BottomNavBar, TopNavbar, type AppTab } from './components/NavbarAndNav'
 import { NewLoanModal } from './components/NewLoanModal';
 import { NotificationsModal } from './components/NotificationsModal';
 import { PainelView } from './components/PainelView';
+import { PaywallPixScreen } from './components/PaywallPixScreen';
 import { QuickSearchModal } from './components/QuickSearchModal';
 import { RelatoriosView } from './components/RelatoriosView';
 import { SetupBanner } from './components/SetupBanner';
@@ -29,6 +30,10 @@ import {
   updateSettingsInDb,
   upsertClientInDb,
 } from './services/dataService';
+import {
+  type AccessEvaluation,
+  fetchUserAccessStatus,
+} from './services/subscriptionService';
 import type {
   AppSettings,
   LoanModality,
@@ -49,6 +54,11 @@ export function App() {
   const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(() =>
     typeof window !== 'undefined' && window.location.hash.includes('type=recovery')
   );
+
+  const [accessEval, setAccessEval] = useState<AccessEvaluation | null>(null);
+  const [accessChecking, setAccessChecking] = useState(false);
+  const [accessError, setAccessError] = useState<string | null>(null);
+  const [openPaywallVoluntarily, setOpenPaywallVoluntarily] = useState(false);
 
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
@@ -109,6 +119,8 @@ export function App() {
       setSession(nextSession);
       if (!nextSession) {
         setSnapshot(null);
+        setAccessEval(null);
+        setOpenPaywallVoluntarily(false);
       }
     });
 
@@ -118,12 +130,39 @@ export function App() {
     };
   }, []);
 
+  const verifyAccess = useCallback(async () => {
+    if (!isSupabaseConfigured || localPreviewActive || !session) {
+      return;
+    }
+    setAccessChecking(true);
+    setAccessError(null);
+    try {
+      const evaluation = await fetchUserAccessStatus(
+        session.user.id,
+        session.user.email
+      );
+      setAccessEval(evaluation);
+    } catch (err) {
+      setAccessError(
+        err instanceof Error ? err.message : 'Erro ao verificar assinatura.'
+      );
+    } finally {
+      setAccessChecking(false);
+    }
+  }, [localPreviewActive, session]);
+
+  useEffect(() => {
+    verifyAccess();
+  }, [verifyAccess]);
+
   const useLocalMode = !isSupabaseConfigured || localPreviewActive;
 
   const loadData = useCallback(
     async (silent = false) => {
-      if (isSupabaseConfigured && !localPreviewActive && !session) {
-        return;
+      if (isSupabaseConfigured && !localPreviewActive) {
+        if (!session || !accessEval?.hasAccess) {
+          return;
+        }
       }
 
       if (!silent) setLoading(true);
@@ -141,7 +180,7 @@ export function App() {
         setSyncing(false);
       }
     },
-    [localPreviewActive, session]
+    [localPreviewActive, session, accessEval?.hasAccess]
   );
 
   useEffect(() => {
@@ -186,6 +225,8 @@ export function App() {
     }
     setPasswordRecoveryMode(false);
     setSnapshot(null);
+    setAccessEval(null);
+    setOpenPaywallVoluntarily(false);
     setSelectedClientId(null);
     setSelectedLoanId(null);
     setActiveTab('painel');
@@ -340,7 +381,7 @@ export function App() {
         initialMode="update_password"
         onAuthenticated={() => {
           setPasswordRecoveryMode(false);
-          loadData(false);
+          verifyAccess();
         }}
         onPasswordUpdated={() => {
           setPasswordRecoveryMode(false);
@@ -348,14 +389,77 @@ export function App() {
             window.history.replaceState(null, '', window.location.pathname);
           }
           showToast('Senha atualizada com sucesso!');
-          loadData(false);
+          verifyAccess();
         }}
       />
     );
   }
 
   if (isSupabaseConfigured && !localPreviewActive && !session) {
-    return <AuthEmailScreen onAuthenticated={() => loadData(false)} />;
+    return <AuthEmailScreen onAuthenticated={() => verifyAccess()} />;
+  }
+
+  if (isSupabaseConfigured && !localPreviewActive && session && accessChecking && !accessEval) {
+    return (
+      <div className="min-h-[100dvh] flex flex-col items-center justify-center gap-3 text-[var(--text-secondary)]">
+        <Loader2 className="h-8 w-8 animate-spin text-sky-400" />
+        <p className="text-xs font-semibold">Verificando licença e período de teste...</p>
+      </div>
+    );
+  }
+
+  if (isSupabaseConfigured && !localPreviewActive && session && accessError && !accessEval) {
+    return (
+      <div className="min-h-[100dvh] flex items-center justify-center px-4">
+        <div className="w-full max-w-sm rounded-3xl app-surface p-5 text-center space-y-3">
+          <p className="text-sm font-bold text-[var(--text-primary)]">
+            Erro ao verificar assinatura
+          </p>
+          <p className="text-xs text-[var(--text-secondary)]">{accessError}</p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="flex-1 rounded-2xl app-pill py-2.5 text-xs font-bold text-[var(--text-secondary)]"
+            >
+              Sair
+            </button>
+            <button
+              type="button"
+              onClick={verifyAccess}
+              className="flex-1 rounded-2xl bg-sky-500 py-2.5 text-xs font-bold text-white"
+            >
+              Tentar Novamente
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Paywall Gate: Block access if trial expired or existing unpaid user (Admin bypasses)
+  if (
+    isSupabaseConfigured &&
+    !localPreviewActive &&
+    session &&
+    accessEval &&
+    (!accessEval.hasAccess || openPaywallVoluntarily)
+  ) {
+    return (
+      <PaywallPixScreen
+        accessToken={session.access_token}
+        userEmail={session.user.email || ''}
+        subscription={accessEval.subscription}
+        canReturnToTrial={accessEval.hasAccess && openPaywallVoluntarily}
+        onReturnToTrial={() => setOpenPaywallVoluntarily(false)}
+        onPaymentConfirmed={async () => {
+          setOpenPaywallVoluntarily(false);
+          await verifyAccess();
+          showToast('Pagamento Pix confirmado! Acesso completo liberado.');
+        }}
+        onSignOut={handleSignOut}
+      />
+    );
   }
 
   return (
@@ -373,6 +477,29 @@ export function App() {
       />
 
       <main className="mx-auto w-full max-w-2xl flex-1 px-3 pt-4 pb-24 sm:px-4 space-y-4">
+        {/* Trial Countdown Banner (only for non-admin users during 3-day trial) */}
+        {accessEval && !accessEval.isAdmin && accessEval.status === 'trial' && (
+          <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Clock className="h-4 w-4 shrink-0 text-amber-400" />
+              <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                Teste grátis: restam{' '}
+                <span className="font-extrabold text-amber-400">
+                  {accessEval.trialRemainingLabel}
+                </span>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setOpenPaywallVoluntarily(true)}
+              className="flex shrink-0 items-center gap-1 rounded-xl bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-amber-400 transition"
+            >
+              <Sparkles className="h-3 w-3" />
+              Ativar (R$ 40)
+            </button>
+          </div>
+        )}
+
         {!isSupabaseConfigured && (
           <SetupBanner
             mode="missing_env"

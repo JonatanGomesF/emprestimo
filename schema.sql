@@ -1,12 +1,28 @@
 -- ============================================================================
--- CredFlow - Schema SQL Completo com Sessão por Usuário (Phone/SMS Auth + RLS)
+-- CredFlow - Schema SQL Completo (Auth E-mail + RLS + Assinatura Pix R$40 MP)
 -- Execute este script no SQL Editor do seu projeto Supabase.
--- Seguro para rodar tanto em banco novo quanto para migrar tabelas já criadas.
 -- ============================================================================
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
--- 1. Configurações / Perfil por Usuário
+-- 1. Assinaturas / Controle de Teste (3 dias) e Pagamento Pix R$ 40,00
+CREATE TABLE IF NOT EXISTS public.subscriptions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid UNIQUE NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  email text NOT NULL DEFAULT '',
+  status text NOT NULL DEFAULT 'trial' CHECK (status IN ('trial', 'active', 'expired')),
+  trial_ends_at timestamptz NOT NULL DEFAULT (now() + interval '3 days'),
+  paid_at timestamptz,
+  amount_paid numeric(10,2),
+  mp_payment_id text,
+  mp_qr_code text,
+  mp_qr_code_base64 text,
+  mp_ticket_url text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- 2. Configurações / Perfil por Usuário
 CREATE TABLE IF NOT EXISTS public.settings (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -22,7 +38,7 @@ CREATE TABLE IF NOT EXISTS public.settings (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
--- 2. Clientes
+-- 3. Clientes
 CREATE TABLE IF NOT EXISTS public.clients (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -34,7 +50,7 @@ CREATE TABLE IF NOT EXISTS public.clients (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
--- 3. Contratos / Empréstimos
+-- 4. Contratos / Empréstimos
 CREATE TABLE IF NOT EXISTS public.loans (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -52,7 +68,7 @@ CREATE TABLE IF NOT EXISTS public.loans (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
--- 4. Parcelas
+-- 5. Parcelas
 CREATE TABLE IF NOT EXISTS public.installments (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -69,7 +85,7 @@ CREATE TABLE IF NOT EXISTS public.installments (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
--- 5. Log Financeiro de Pagamentos
+-- 6. Log Financeiro de Pagamentos
 CREATE TABLE IF NOT EXISTS public.payments (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -84,7 +100,7 @@ CREATE TABLE IF NOT EXISTS public.payments (
   notes text DEFAULT ''
 );
 
--- 6. Log de Notificações e Cobranças
+-- 7. Log de Notificações e Cobranças
 CREATE TABLE IF NOT EXISTS public.notifications_log (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -109,7 +125,9 @@ ALTER TABLE public.notifications_log ADD COLUMN IF NOT EXISTS user_id uuid DEFAU
 ALTER TABLE public.settings DROP CONSTRAINT IF EXISTS settings_profile_key_key;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_settings_user_id ON public.settings(user_id);
 
--- Índices para performance das consultas por usuário
+-- Índices para performance
+CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON public.subscriptions(user_id);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON public.subscriptions(status);
 CREATE INDEX IF NOT EXISTS idx_clients_user ON public.clients(user_id);
 CREATE INDEX IF NOT EXISTS idx_clients_risk ON public.clients(risk_level);
 CREATE INDEX IF NOT EXISTS idx_loans_user ON public.loans(user_id);
@@ -127,7 +145,7 @@ CREATE INDEX IF NOT EXISTS idx_payments_paid_at ON public.payments(paid_at);
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON public.notifications_log(user_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_created ON public.notifications_log(created_at DESC);
 
--- Trigger para atualizar updated_at em settings
+-- Trigger para atualizar updated_at
 CREATE OR REPLACE FUNCTION public.set_updated_at()
 RETURNS trigger AS $$
 BEGIN
@@ -142,7 +160,108 @@ CREATE TRIGGER trg_settings_updated_at
   FOR EACH ROW
   EXECUTE FUNCTION public.set_updated_at();
 
--- Políticas RLS isoladas por usuário autenticado (auth.uid() = user_id)
+DROP TRIGGER IF EXISTS trg_subscriptions_updated_at ON public.subscriptions;
+CREATE TRIGGER trg_subscriptions_updated_at
+  BEFORE UPDATE ON public.subscriptions
+  FOR EACH ROW
+  EXECUTE FUNCTION public.set_updated_at();
+
+-- Trigger para NOVOS cadastros: 3 dias de teste gratuito (Admin jonatan.jc1919@gmail.com liberado)
+CREATE OR REPLACE FUNCTION public.handle_new_user_subscription()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_is_admin boolean;
+BEGIN
+  v_is_admin := lower(coalesce(NEW.email, '')) = 'jonatan.jc1919@gmail.com';
+
+  INSERT INTO public.subscriptions (
+    user_id,
+    email,
+    status,
+    trial_ends_at,
+    paid_at,
+    amount_paid
+  )
+  VALUES (
+    NEW.id,
+    coalesce(NEW.email, ''),
+    CASE WHEN v_is_admin THEN 'active' ELSE 'trial' END,
+    CASE WHEN v_is_admin THEN now() + interval '100 years' ELSE now() + interval '3 days' END,
+    CASE WHEN v_is_admin THEN now() ELSE NULL END,
+    CASE WHEN v_is_admin THEN 0 ELSE NULL END
+  )
+  ON CONFLICT (user_id) DO NOTHING;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS on_auth_user_created_subscription ON auth.users;
+CREATE TRIGGER on_auth_user_created_subscription
+  AFTER INSERT ON auth.users
+  FOR EACH ROW
+  EXECUTE FUNCTION public.handle_new_user_subscription();
+
+-- Backfill para USUÁRIOS JÁ CADASTRADOS antes desta regra:
+-- Usuários já existentes NÃO recebem 3 dias de teste (entram como 'expired' e caem no Pix de R$40),
+-- exceto o admin jonatan.jc1919@gmail.com que entra como 'active'.
+INSERT INTO public.subscriptions (
+  user_id,
+  email,
+  status,
+  trial_ends_at,
+  paid_at,
+  amount_paid
+)
+SELECT
+  u.id,
+  coalesce(u.email, ''),
+  CASE
+    WHEN lower(coalesce(u.email, '')) = 'jonatan.jc1919@gmail.com' THEN 'active'
+    ELSE 'expired'
+  END,
+  CASE
+    WHEN lower(coalesce(u.email, '')) = 'jonatan.jc1919@gmail.com' THEN now() + interval '100 years'
+    ELSE coalesce(u.created_at, now() - interval '1 day')
+  END,
+  CASE
+    WHEN lower(coalesce(u.email, '')) = 'jonatan.jc1919@gmail.com' THEN now()
+    ELSE NULL
+  END,
+  CASE
+    WHEN lower(coalesce(u.email, '')) = 'jonatan.jc1919@gmail.com' THEN 0
+    ELSE NULL
+  END
+FROM auth.users u
+ON CONFLICT (user_id) DO NOTHING;
+
+-- Função de segurança RLS: verifica se usuário é Admin, Pagante ou está no teste de 3 dias
+CREATE OR REPLACE FUNCTION public.user_has_app_access()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT
+    lower(coalesce((SELECT email FROM auth.users WHERE id = auth.uid()), '')) = 'jonatan.jc1919@gmail.com'
+    OR EXISTS (
+      SELECT 1
+      FROM public.subscriptions s
+      WHERE s.user_id = auth.uid()
+        AND (
+          s.status = 'active'
+          OR (s.status = 'trial' AND s.trial_ends_at > now())
+        )
+    );
+$$;
+
+-- Políticas RLS
+ALTER TABLE public.subscriptions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.clients ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.loans ENABLE ROW LEVEL SECURITY;
@@ -150,7 +269,13 @@ ALTER TABLE public.installments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.notifications_log ENABLE ROW LEVEL SECURITY;
 
--- Remove políticas abertas antigas, se existirem
+-- Subscriptions: usuário só pode LER o próprio registro (atualização só via service_role/Mercado Pago)
+DROP POLICY IF EXISTS "users_read_own_subscription" ON public.subscriptions;
+CREATE POLICY "users_read_own_subscription" ON public.subscriptions
+  FOR SELECT TO authenticated
+  USING (auth.uid() = user_id);
+
+-- Remove políticas antigas
 DROP POLICY IF EXISTS "allow_all_settings" ON public.settings;
 DROP POLICY IF EXISTS "allow_all_clients" ON public.clients;
 DROP POLICY IF EXISTS "allow_all_loans" ON public.loans;
@@ -161,41 +286,42 @@ DROP POLICY IF EXISTS "allow_all_notifications_log" ON public.notifications_log;
 DROP POLICY IF EXISTS "users_own_settings" ON public.settings;
 CREATE POLICY "users_own_settings" ON public.settings
   FOR ALL TO authenticated
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  USING (auth.uid() = user_id AND public.user_has_app_access())
+  WITH CHECK (auth.uid() = user_id AND public.user_has_app_access());
 
 DROP POLICY IF EXISTS "users_own_clients" ON public.clients;
 CREATE POLICY "users_own_clients" ON public.clients
   FOR ALL TO authenticated
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  USING (auth.uid() = user_id AND public.user_has_app_access())
+  WITH CHECK (auth.uid() = user_id AND public.user_has_app_access());
 
 DROP POLICY IF EXISTS "users_own_loans" ON public.loans;
 CREATE POLICY "users_own_loans" ON public.loans
   FOR ALL TO authenticated
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  USING (auth.uid() = user_id AND public.user_has_app_access())
+  WITH CHECK (auth.uid() = user_id AND public.user_has_app_access());
 
 DROP POLICY IF EXISTS "users_own_installments" ON public.installments;
 CREATE POLICY "users_own_installments" ON public.installments
   FOR ALL TO authenticated
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  USING (auth.uid() = user_id AND public.user_has_app_access())
+  WITH CHECK (auth.uid() = user_id AND public.user_has_app_access());
 
 DROP POLICY IF EXISTS "users_own_payments" ON public.payments;
 CREATE POLICY "users_own_payments" ON public.payments
   FOR ALL TO authenticated
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  USING (auth.uid() = user_id AND public.user_has_app_access())
+  WITH CHECK (auth.uid() = user_id AND public.user_has_app_access());
 
 DROP POLICY IF EXISTS "users_own_notifications_log" ON public.notifications_log;
 CREATE POLICY "users_own_notifications_log" ON public.notifications_log
   FOR ALL TO authenticated
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  USING (auth.uid() = user_id AND public.user_has_app_access())
+  WITH CHECK (auth.uid() = user_id AND public.user_has_app_access());
 
--- Permissões explícitas apenas para usuários autenticados
+-- Permissões explícitas
 REVOKE ALL ON TABLE
+  public.subscriptions,
   public.settings,
   public.clients,
   public.loans,
@@ -205,6 +331,7 @@ REVOKE ALL ON TABLE
 FROM anon;
 
 GRANT USAGE ON SCHEMA public TO authenticated;
+GRANT SELECT ON TABLE public.subscriptions TO authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
   public.settings,
   public.clients,

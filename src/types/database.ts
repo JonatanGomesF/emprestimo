@@ -19,6 +19,24 @@ export type PaymentMethod = 'pix' | 'cash' | 'card' | 'transfer';
 
 export type NotificationChannel = 'push' | 'whatsapp' | 'system';
 
+export type SubscriptionStatus = 'trial' | 'active' | 'expired';
+
+export interface UserSubscription {
+  id: string;
+  user_id: string;
+  email: string;
+  status: SubscriptionStatus;
+  trial_ends_at: string;
+  paid_at: string | null;
+  amount_paid: number | null;
+  mp_payment_id: string | null;
+  mp_qr_code: string | null;
+  mp_qr_code_base64: string | null;
+  mp_ticket_url: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface AppSettings {
   id: string;
   user_id?: string;
