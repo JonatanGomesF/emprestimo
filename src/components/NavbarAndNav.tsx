@@ -33,6 +33,7 @@ interface TopNavbarProps {
   syncing: boolean;
   userEmail?: string | null;
   onSignOut?: () => void;
+  onOpenAuth?: () => void;
 }
 
 export const TopNavbar: React.FC<TopNavbarProps> = ({
@@ -45,6 +46,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   syncing,
   userEmail,
   onSignOut,
+  onOpenAuth,
 }) => {
   return (
     <header className="sticky top-0 z-30 app-nav-blur border-b border-[var(--border-subtle)] safe-top">
@@ -74,7 +76,12 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
               />
             </div>
             <p className="truncate text-[10px] font-medium text-[var(--text-muted)]">
-              {userEmail || (dataSource === 'supabase' ? 'Nuvem Supabase' : 'Prévia Local')}
+              {userEmail ||
+                (onOpenAuth
+                  ? 'Navegação aberta'
+                  : dataSource === 'supabase'
+                  ? 'Nuvem Supabase'
+                  : 'Prévia Local')}
             </p>
           </div>
         </div>
@@ -117,7 +124,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
             )}
           </button>
 
-          {onSignOut && (
+          {onSignOut ? (
             <button
               type="button"
               onClick={onSignOut}
@@ -127,6 +134,16 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
             >
               <LogOut className="h-4.5 w-4.5" />
             </button>
+          ) : (
+            onOpenAuth && (
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="rounded-xl bg-sky-500 px-2.5 py-1.5 text-[11px] font-bold text-white shadow-sm shadow-sky-500/20 hover:bg-sky-600 transition active:scale-95"
+              >
+                Entrar
+              </button>
+            )
           )}
         </div>
       </div>

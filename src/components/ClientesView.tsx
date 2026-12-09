@@ -38,6 +38,7 @@ interface ClientesViewProps {
   onDeleteClient: (clientId: string) => Promise<void>;
   onOpenLoan: (loanId: string) => void;
   onCreateLoanForClient: (clientId: string) => void;
+  onRequireAuth?: (actionHint: string) => boolean;
 }
 
 export const ClientesView: React.FC<ClientesViewProps> = ({
@@ -51,6 +52,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({
   onDeleteClient,
   onOpenLoan,
   onCreateLoanForClient,
+  onRequireAuth,
 }) => {
   const [search, setSearch] = useState('');
   const [formOpen, setFormOpen] = useState(false);
@@ -109,6 +111,9 @@ export const ClientesView: React.FC<ClientesViewProps> = ({
   }, [loans, activeDetailClient]);
 
   const openNewModal = () => {
+    if (onRequireAuth && !onRequireAuth('Cadastre-se ou entre na sua conta para adicionar um cliente.')) {
+      return;
+    }
     setEditingClient(null);
     setName('');
     setWhatsapp('');
@@ -120,6 +125,9 @@ export const ClientesView: React.FC<ClientesViewProps> = ({
 
   const openEditModal = (client: Client, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (onRequireAuth && !onRequireAuth('Cadastre-se ou entre na sua conta para editar clientes.')) {
+      return;
+    }
     setEditingClient(client);
     setName(client.name);
     setWhatsapp(client.whatsapp);
@@ -280,6 +288,12 @@ export const ClientesView: React.FC<ClientesViewProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (
+                          onRequireAuth &&
+                          !onRequireAuth('Cadastre-se ou entre na sua conta para excluir clientes.')
+                        ) {
+                          return;
+                        }
                         setDeleteConfirmClient(client);
                       }}
                       aria-label={`Excluir ${client.name}`}

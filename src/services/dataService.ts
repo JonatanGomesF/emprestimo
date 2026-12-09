@@ -45,6 +45,19 @@ const DEFAULT_SETTINGS: AppSettings = {
 
 const LOCAL_STORAGE_KEY = 'credflow_local_preview_v1';
 
+export function getGuestPreviewSnapshot(): WorkspaceSnapshot {
+  const seed = buildPortugueseSeedData();
+  return {
+    settings: { ...DEFAULT_SETTINGS, display_name: 'Visitante' },
+    clients: seed.clients,
+    loans: seed.loans,
+    installments: seed.installments,
+    payments: seed.payments,
+    notifications: seed.notifications,
+    source: 'local_preview',
+  };
+}
+
 async function requireSupabaseUser() {
   if (!supabase) throw new Error('SUPABASE_NOT_CONFIGURED');
   const { data, error } = await supabase.auth.getUser();

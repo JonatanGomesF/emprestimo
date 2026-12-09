@@ -14,18 +14,27 @@ import {
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 
-export type AuthMode = 'login' | 'signup' | 'forgot' | 'update_password';
+export type AuthMode =
+  | 'choice'
+  | 'login'
+  | 'signup'
+  | 'forgot'
+  | 'update_password';
 
 interface AuthEmailScreenProps {
   initialMode?: AuthMode;
+  actionHint?: string | null;
   onAuthenticated: () => void;
   onPasswordUpdated?: () => void;
+  onBackToBrowse?: () => void;
 }
 
 export const AuthEmailScreen: React.FC<AuthEmailScreenProps> = ({
-  initialMode = 'login',
+  initialMode = 'choice',
+  actionHint,
   onAuthenticated,
   onPasswordUpdated,
+  onBackToBrowse,
 }) => {
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [displayName, setDisplayName] = useState('');
@@ -269,20 +278,44 @@ export const AuthEmailScreen: React.FC<AuthEmailScreenProps> = ({
 
         {/* Card de Autenticação */}
         <div className="rounded-3xl app-surface p-5 space-y-4">
+          {/* TELA DE ESCOLHA (quando visitante tenta fazer qualquer ação) */}
+          {mode === 'choice' && (
+            <div className="space-y-4 text-center">
+              <div className="space-y-1.5">
+                <h2 className="text-base font-extrabold text-[var(--text-primary)]">
+                  Cadastre-se para continuar
+                </h2>
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                  {actionHint ||
+                    'Você está apenas navegando pelo app. Crie sua conta ou entre para cadastrar clientes, contratos e cobranças.'}
+                </p>
+              </div>
+
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => switchMode('signup')}
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-sky-500 to-emerald-500 py-3.5 text-xs font-bold text-white shadow-md shadow-sky-500/20 hover:opacity-95 transition"
+                >
+                  <UserPlus className="h-4 w-4" />
+                  <span>Cadastre-se para continuar</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl border border-[var(--border-subtle)] app-elevated py-3.5 text-xs font-bold text-[var(--text-primary)] hover:border-sky-500/40 transition"
+                >
+                  <LogIn className="h-4 w-4 text-sky-400" />
+                  <span>Já tenho cadastro (entrar com login e senha)</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Tabs Entrar / Criar Conta */}
           {(mode === 'login' || mode === 'signup') && (
             <div className="grid grid-cols-2 gap-1.5 rounded-2xl app-elevated p-1">
-              <button
-                type="button"
-                onClick={() => switchMode('login')}
-                className={`rounded-xl py-2 text-xs font-bold transition ${
-                  mode === 'login'
-                    ? 'bg-sky-500 text-white shadow-sm shadow-sky-500/25'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                Entrar
-              </button>
               <button
                 type="button"
                 onClick={() => switchMode('signup')}
@@ -292,7 +325,18 @@ export const AuthEmailScreen: React.FC<AuthEmailScreenProps> = ({
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                Criar Conta
+                Cadastre-se
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('login')}
+                className={`rounded-xl py-2 text-xs font-bold transition ${
+                  mode === 'login'
+                    ? 'bg-sky-500 text-white shadow-sm shadow-sky-500/25'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                Já tenho cadastro
               </button>
             </div>
           )}
@@ -669,6 +713,17 @@ export const AuthEmailScreen: React.FC<AuthEmailScreenProps> = ({
             </form>
           )}
         </div>
+
+        {onBackToBrowse && mode !== 'update_password' && (
+          <button
+            type="button"
+            onClick={onBackToBrowse}
+            className="flex w-full items-center justify-center gap-1.5 rounded-2xl app-pill py-2.5 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Continuar apenas navegando
+          </button>
+        )}
 
         <p className="text-center text-[11px] text-[var(--text-muted)] leading-relaxed">
           Sessão individual protegida por Supabase Auth. Seus clientes, contratos e

@@ -55,6 +55,7 @@ interface ContratosViewProps {
     waiveFees: boolean;
     notes: string;
   }) => Promise<ReceiptData>;
+  onRequireAuth?: (actionHint: string) => boolean;
 }
 
 type StatusFilter = 'all' | 'on_time' | 'late' | 'paid';
@@ -71,6 +72,7 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
   onOpenNewLoan,
   onOpenClientDetail,
   onConfirmPayment,
+  onRequireAuth,
 }) => {
   const todayISO = getTodayISO();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -432,6 +434,12 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      if (
+                        onRequireAuth &&
+                        !onRequireAuth('Cadastre-se ou entre na sua conta para registrar pagamentos.')
+                      ) {
+                        return;
+                      }
                       setPaymentInstallmentId(
                         activeDetail.totals.openInstallments[0]?.id || null
                       );
@@ -503,6 +511,14 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
                           <button
                             type="button"
                             onClick={() => {
+                              if (
+                                onRequireAuth &&
+                                !onRequireAuth(
+                                  'Cadastre-se ou entre na sua conta para registrar pagamentos.'
+                                )
+                              ) {
+                                return;
+                              }
                               setPaymentInstallmentId(inst.id);
                               setPaymentModalOpen(true);
                             }}

@@ -34,6 +34,7 @@ interface NotificationsModalProps {
   }) => Promise<void>;
   onOpenLoan: (loanId: string) => void;
   onChargeAlert: (alert: ActiveAlert) => void;
+  onRequireAuth?: (actionHint: string) => boolean;
 }
 
 export const NotificationsModal: React.FC<NotificationsModalProps> = ({
@@ -44,12 +45,20 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
   onLogNotification,
   onOpenLoan,
   onChargeAlert,
+  onRequireAuth,
 }) => {
   const [permission, setPermission] = useState(getNotificationPermissionState());
   const [feedback, setFeedback] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
 
   const handleRequestPermission = async () => {
+    if (
+      onRequireAuth &&
+      !onRequireAuth('Cadastre-se ou entre na sua conta para ativar notificações no celular.')
+    ) {
+      onClose();
+      return;
+    }
     const result = await requestMobileNotificationPermission();
     setPermission(result);
     if (result === 'granted') {
@@ -64,6 +73,13 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
   };
 
   const handleTestNotification = async () => {
+    if (
+      onRequireAuth &&
+      !onRequireAuth('Cadastre-se ou entre na sua conta para testar notificações.')
+    ) {
+      onClose();
+      return;
+    }
     setTesting(true);
     setFeedback(null);
     try {
@@ -106,6 +122,13 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
   };
 
   const handleDispatchDueAlertsNow = async () => {
+    if (
+      onRequireAuth &&
+      !onRequireAuth('Cadastre-se ou entre na sua conta para disparar alertas.')
+    ) {
+      onClose();
+      return;
+    }
     setTesting(true);
     setFeedback(null);
     try {

@@ -26,6 +26,7 @@ import {
   createLoanInDb,
   deleteClientInDb,
   fetchWorkspaceSnapshot,
+  getGuestPreviewSnapshot,
   logNotificationInDb,
   recordLoanPaymentInDb,
   saveThemePreference,
@@ -62,7 +63,12 @@ export function App() {
   const [accessChecking, setAccessChecking] = useState(false);
   const [accessError, setAccessError] = useState<string | null>(null);
   const [openPaywallVoluntarily, setOpenPaywallVoluntarily] = useState(false);
+  const [authGateOpen, setAuthGateOpen] = useState(false);
+  const [authActionHint, setAuthActionHint] = useState<string | null>(null);
 
+  const [guestSnapshot, setGuestSnapshot] = useState<WorkspaceSnapshot>(() =>
+    getGuestPreviewSnapshot()
+  );
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -159,6 +165,18 @@ export function App() {
   }, [verifyAccess]);
 
   const useLocalMode = !isSupabaseConfigured || localPreviewActive;
+  const isGuest = isSupabaseConfigured && !localPreviewActive && !session;
+  const viewSnapshot = isGuest ? guestSnapshot : snapshot;
+
+  const requireAuth = useCallback(
+    (actionHint?: string): boolean => {
+      if (!isGuest) return true;
+      setAuthActionHint(actionHint || null);
+      setAuthGateOpen(true);
+      return false;
+    },
+    [isGuest]
+  );
 
   const loadData = useCallback(
     async (silent = false) => {
@@ -191,7 +209,7 @@ export function App() {
   }, [loadData]);
 
   // Apply theme to document & meta theme-color
-  const currentTheme: ThemeMode = snapshot?.settings.theme || 'dark';
+  const currentTheme: ThemeMode = viewSnapshot?.settings.theme || 'dark';
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', currentTheme);
     const meta = document.querySelector('meta[name="theme-color"]');
@@ -201,19 +219,19 @@ export function App() {
   }, [currentTheme]);
 
   const activeAlerts = useMemo(() => {
-    if (!snapshot) return [];
+    if (!viewSnapshot) return [];
     const all = buildActiveAlerts(
-      snapshot.clients,
-      snapshot.loans,
-      snapshot.installments
+      viewSnapshot.clients,
+      viewSnapshot.loans,
+      viewSnapshot.installments
     );
     return all.filter((al) => {
-      if (al.kind === 'late' && !snapshot.settings.notify_late) return false;
-      if (al.kind === 'due_today' && !snapshot.settings.notify_due_today) return false;
-      if (al.kind === 'due_3d' && !snapshot.settings.notify_due_3d) return false;
+      if (al.kind === 'late' && !viewSnapshot.settings.notify_late) return false;
+      if (al.kind === 'due_today' && !viewSnapshot.settings.notify_due_today) return false;
+      if (al.kind === 'due_3d' && !viewSnapshot.settings.notify_due_3d) return false;
       return true;
     });
-  }, [snapshot]);
+  }, [viewSnapshot]);
 
   const lateAlertsCount = useMemo(
     () => activeAlerts.filter((a) => a.kind === 'late').length,
@@ -227,6 +245,8 @@ export function App() {
       await supabase.auth.signOut();
     }
     setPasswordRecoveryMode(false);
+    setAuthGateOpen(false);
+    setAuthActionHint(null);
     setSnapshot(null);
     setAccessEval(null);
     setOpenPaywallVoluntarily(false);
@@ -236,6 +256,14 @@ export function App() {
   };
 
   const handleToggleTheme = async () => {
+    if (isGuest) {
+      const nextTheme: ThemeMode = currentTheme === 'dark' ? 'light' : 'dark';
+      setGuestSnapshot((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, theme: nextTheme },
+      }));
+      return;
+    }
     if (!snapshot) return;
     const nextTheme: ThemeMode = currentTheme === 'dark' ? 'light' : 'dark';
     setSnapshot((prev) =>
@@ -398,8 +426,22 @@ export function App() {
     );
   }
 
-  if (isSupabaseConfigured && !localPreviewActive && !session) {
-    return <AuthEmailScreen onAuthenticated={() => verifyAccess()} />;
+  if (isSupabaseConfigured && !localPreviewActive && !session && authGateOpen) {
+    return (
+      <AuthEmailScreen
+        initialMode="choice"
+        actionHint={authActionHint}
+        onAuthenticated={() => {
+          setAuthGateOpen(false);
+          setAuthActionHint(null);
+          verifyAccess();
+        }}
+        onBackToBrowse={() => {
+          setAuthGateOpen(false);
+          setAuthActionHint(null);
+        }}
+      />
+    );
   }
 
   if (isSupabaseConfigured && !localPreviewActive && session && accessChecking && !accessEval) {
@@ -473,13 +515,38 @@ export function App() {
         onOpenSearch={() => setSearchOpen(true)}
         onOpenNotifications={() => setNotificationsOpen(true)}
         alertCount={activeAlerts.length}
-        dataSource={snapshot?.source || (useLocalMode ? 'local_preview' : 'supabase')}
+        dataSource={viewSnapshot?.source || (useLocalMode ? 'local_preview' : 'supabase')}
         syncing={syncing}
         userEmail={userEmail}
         onSignOut={session ? handleSignOut : undefined}
+        onOpenAuth={
+          isGuest
+            ? () => {
+                setAuthActionHint(null);
+                setAuthGateOpen(true);
+              }
+            : undefined
+        }
       />
 
       <main className="mx-auto w-full max-w-2xl flex-1 px-3 pt-4 pb-24 sm:px-4 space-y-4">
+        {isGuest && (
+          <div className="rounded-2xl bg-sky-500/10 border border-sky-500/25 px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-[var(--text-secondary)] truncate">
+              Modo navegação livre — explore as telas
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthActionHint(null);
+                setAuthGateOpen(true);
+              }}
+              className="shrink-0 rounded-xl bg-sky-500 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-sky-600 transition"
+            >
+              Cadastrar / Entrar
+            </button>
+          </div>
+        )}
         {/* Live Trial Countdown Banner (only for non-admin users in trial granted by Admin) */}
         {accessEval &&
           !accessEval.isAdmin &&
@@ -524,22 +591,22 @@ export function App() {
           />
         )}
 
-        {loading ? (
+        {!isGuest && loading ? (
           <div className="flex flex-col items-center justify-center py-20 gap-3 text-[var(--text-secondary)]">
             <Loader2 className="h-8 w-8 animate-spin text-sky-400" />
             <p className="text-xs font-semibold">Sincronizando dados da sua sessão...</p>
           </div>
-        ) : snapshot ? (
+        ) : viewSnapshot ? (
           <>
             {activeTab === 'painel' && (
               <PainelView
-                operatorName={snapshot.settings.display_name}
+                operatorName={viewSnapshot.settings.display_name}
                 selectedMonth={selectedMonth}
                 onChangeMonth={setSelectedMonth}
-                clients={snapshot.clients}
-                loans={snapshot.loans}
-                installments={snapshot.installments}
-                payments={snapshot.payments}
+                clients={viewSnapshot.clients}
+                loans={viewSnapshot.loans}
+                installments={viewSnapshot.installments}
+                payments={viewSnapshot.payments}
                 onNavigateTab={(tab, mod) => {
                   if (mod) setModalityFilter(mod);
                   setActiveTab(tab);
@@ -549,10 +616,10 @@ export function App() {
 
             {activeTab === 'clientes' && (
               <ClientesView
-                clients={snapshot.clients}
-                loans={snapshot.loans}
-                installments={snapshot.installments}
-                payments={snapshot.payments}
+                clients={viewSnapshot.clients}
+                loans={viewSnapshot.loans}
+                installments={viewSnapshot.installments}
+                payments={viewSnapshot.payments}
                 selectedClientId={selectedClientId}
                 onSelectClientId={setSelectedClientId}
                 onSaveClient={handleSaveClient}
@@ -562,23 +629,30 @@ export function App() {
                   setActiveTab('contratos');
                 }}
                 onCreateLoanForClient={(clientId) => {
+                  if (!requireAuth('Cadastre-se ou entre na sua conta para criar um empréstimo.')) {
+                    return;
+                  }
                   setNewLoanClientId(clientId);
                   setNewLoanOpen(true);
                 }}
+                onRequireAuth={requireAuth}
               />
             )}
 
             {activeTab === 'contratos' && (
               <ContratosView
-                clients={snapshot.clients}
-                loans={snapshot.loans}
-                installments={snapshot.installments}
-                payments={snapshot.payments}
+                clients={viewSnapshot.clients}
+                loans={viewSnapshot.loans}
+                installments={viewSnapshot.installments}
+                payments={viewSnapshot.payments}
                 modalityFilter={modalityFilter}
                 onChangeModalityFilter={setModalityFilter}
                 selectedLoanId={selectedLoanId}
                 onSelectLoanId={setSelectedLoanId}
                 onOpenNewLoan={() => {
+                  if (!requireAuth('Cadastre-se ou entre na sua conta para criar um contrato.')) {
+                    return;
+                  }
                   setNewLoanClientId(null);
                   setNewLoanOpen(true);
                 }}
@@ -587,16 +661,26 @@ export function App() {
                   setActiveTab('clientes');
                 }}
                 onConfirmPayment={handleConfirmPayment}
+                onRequireAuth={requireAuth}
               />
             )}
 
             {activeTab === 'cobrancas' && (
               <CobrancasView
-                clients={snapshot.clients}
-                loans={snapshot.loans}
-                installments={snapshot.installments}
-                payments={snapshot.payments}
-                onCharge={(target) => setChargeTarget(target)}
+                clients={viewSnapshot.clients}
+                loans={viewSnapshot.loans}
+                installments={viewSnapshot.installments}
+                payments={viewSnapshot.payments}
+                onCharge={(target) => {
+                  if (
+                    !requireAuth(
+                      'Cadastre-se ou entre na sua conta para enviar cobranças via WhatsApp.'
+                    )
+                  ) {
+                    return;
+                  }
+                  setChargeTarget(target);
+                }}
                 onOpenLoan={(loanId) => {
                   setSelectedLoanId(loanId);
                   setActiveTab('contratos');
@@ -608,11 +692,11 @@ export function App() {
               <RelatoriosView
                 selectedMonth={selectedMonth}
                 onChangeMonth={setSelectedMonth}
-                settings={snapshot.settings}
-                clients={snapshot.clients}
-                loans={snapshot.loans}
-                installments={snapshot.installments}
-                payments={snapshot.payments}
+                settings={viewSnapshot.settings}
+                clients={viewSnapshot.clients}
+                loans={viewSnapshot.loans}
+                installments={viewSnapshot.installments}
+                payments={viewSnapshot.payments}
                 onSaveSettings={handleSaveSettings}
                 onLogTestNotification={() =>
                   handleLogNotification({
@@ -627,6 +711,7 @@ export function App() {
                 }
                 userEmail={userEmail}
                 onSignOut={session ? handleSignOut : undefined}
+                onRequireAuth={requireAuth}
               />
             )}
 
@@ -658,14 +743,14 @@ export function App() {
         isAdmin={Boolean(accessEval?.isAdmin)}
       />
 
-      {snapshot && (
+      {viewSnapshot && (
         <>
           <QuickSearchModal
             open={searchOpen}
             onClose={() => setSearchOpen(false)}
-            clients={snapshot.clients}
-            loans={snapshot.loans}
-            installments={snapshot.installments}
+            clients={viewSnapshot.clients}
+            loans={viewSnapshot.loans}
+            installments={viewSnapshot.installments}
             onSelectClient={(clientId) => {
               setSelectedClientId(clientId);
               setActiveTab('clientes');
@@ -680,25 +765,33 @@ export function App() {
             open={notificationsOpen}
             onClose={() => setNotificationsOpen(false)}
             alerts={activeAlerts}
-            logs={snapshot.notifications}
+            logs={viewSnapshot.notifications}
             onLogNotification={handleLogNotification}
             onOpenLoan={(loanId) => {
               setSelectedLoanId(loanId);
               setActiveTab('contratos');
             }}
             onChargeAlert={(al) => {
+              if (
+                !requireAuth(
+                  'Cadastre-se ou entre na sua conta para enviar cobranças via WhatsApp.'
+                )
+              ) {
+                return;
+              }
               setChargeTarget({
                 client: al.client,
                 loan: al.loan,
                 installment: al.installment,
               });
             }}
+            onRequireAuth={requireAuth}
           />
 
           <NewLoanModal
             open={newLoanOpen}
             onClose={() => setNewLoanOpen(false)}
-            clients={snapshot.clients}
+            clients={viewSnapshot.clients}
             preselectedClientId={newLoanClientId}
             onCreateLoan={handleCreateLoan}
           />
@@ -707,7 +800,7 @@ export function App() {
             open={Boolean(chargeTarget)}
             onClose={() => setChargeTarget(null)}
             target={chargeTarget}
-            defaultPixKey={snapshot.settings.pix_key}
+            defaultPixKey={viewSnapshot.settings.pix_key}
             onLogWhatsApp={async (entry) => {
               await handleLogNotification({
                 ...entry,

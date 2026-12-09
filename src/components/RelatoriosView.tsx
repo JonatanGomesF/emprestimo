@@ -47,6 +47,7 @@ interface RelatoriosViewProps {
   onLogTestNotification: () => Promise<void>;
   userEmail?: string | null;
   onSignOut?: () => void;
+  onRequireAuth?: (actionHint: string) => boolean;
 }
 
 export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
@@ -61,6 +62,7 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
   onLogTestNotification,
   userEmail,
   onSignOut,
+  onRequireAuth,
 }) => {
   const todayISO = getTodayISO();
 
@@ -230,6 +232,12 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (
+      onRequireAuth &&
+      !onRequireAuth('Cadastre-se ou entre na sua conta para salvar configurações e chave Pix.')
+    ) {
+      return;
+    }
     setSavingSettings(true);
     setSaveMessage(null);
     try {
@@ -251,6 +259,12 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
   };
 
   const handleTestPush = async () => {
+    if (
+      onRequireAuth &&
+      !onRequireAuth('Cadastre-se ou entre na sua conta para testar notificações.')
+    ) {
+      return;
+    }
     let p = getNotificationPermissionState();
     if (p === 'default') {
       p = await requestMobileNotificationPermission();
