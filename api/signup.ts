@@ -61,14 +61,14 @@ export default async function handler(
         {
           user_id: data.user.id,
           email,
-          status: isAdmin ? 'active' : 'expired',
+          status: isAdmin ? 'active' : 'trial',
           trial_ends_at: isAdmin
             ? new Date(Date.now() + 100 * 365 * 86400_000).toISOString()
-            : new Date().toISOString(),
+            : new Date(Date.now() + 3 * 86400_000).toISOString(),
           paid_at: isAdmin ? new Date().toISOString() : null,
           amount_paid: isAdmin ? 0 : null,
         },
-        { onConflict: 'user_id', ignoreDuplicates: true }
+        { onConflict: 'user_id' }
       );
     }
 
