@@ -37,6 +37,9 @@ export default async function handler(
       if (usersRes.error) {
         return sendJson(res, 500, { error: usersRes.error.message });
       }
+      if (subsRes.error) {
+        return sendJson(res, 500, { error: subsRes.error.message });
+      }
 
       const subMap = new Map<string, Record<string, unknown>>(
         (subsRes.data || []).map((s) => [String(s.user_id), s as Record<string, unknown>])

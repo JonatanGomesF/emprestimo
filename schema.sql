@@ -331,7 +331,7 @@ REVOKE ALL ON TABLE
   public.notifications_log
 FROM anon;
 
-GRANT USAGE ON SCHEMA public TO authenticated;
+GRANT USAGE ON SCHEMA public TO authenticated, service_role;
 GRANT SELECT ON TABLE public.subscriptions TO authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
   public.settings,
@@ -341,3 +341,13 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
   public.payments,
   public.notifications_log
 TO authenticated;
+
+GRANT ALL PRIVILEGES ON TABLE
+  public.subscriptions,
+  public.settings,
+  public.clients,
+  public.loans,
+  public.installments,
+  public.payments,
+  public.notifications_log
+TO service_role;
