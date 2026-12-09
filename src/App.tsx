@@ -519,16 +519,6 @@ export function App() {
           </div>
         ) : snapshot ? (
           <>
-            {isSupabaseConfigured &&
-              !localPreviewActive &&
-              snapshot.clients.length === 0 && (
-                <SetupBanner
-                  mode="empty_db"
-                  onSeedDemo={handleSeedDemo}
-                  seeding={seeding}
-                />
-              )}
-
             {activeTab === 'painel' && (
               <PainelView
                 operatorName={snapshot.settings.display_name}
