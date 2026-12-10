@@ -58,6 +58,7 @@ export interface Client {
   name: string;
   whatsapp: string;
   credit_limit: number;
+  daily_late_fee: number;
   notes: string;
   risk_level: RiskLevel;
   created_at: string;
@@ -72,6 +73,7 @@ export interface Loan {
   interest_rate: number;
   late_fee_percent: number;
   daily_interest_percent: number;
+  daily_late_fee: number;
   installments_count: number;
   status: LoanStatus;
   due_date: string;
@@ -87,6 +89,9 @@ export interface Installment {
   principal_amount: number;
   interest_amount: number;
   late_fee_amount: number;
+  principal_paid: number;
+  interest_paid: number;
+  late_fee_paid: number;
   due_date: string;
   paid_date: string | null;
   status: InstallmentStatus;
@@ -103,6 +108,10 @@ export interface Payment {
   original_amount: number;
   waived_fees_amount: number;
   final_amount: number;
+  principal_paid_amount: number;
+  interest_paid_amount: number;
+  late_fee_paid_amount: number;
+  remaining_balance_after: number | null;
   paid_at: string;
   notes: string;
 }

@@ -99,7 +99,12 @@ export function buildActiveAlerts(
     const client = clientMap.get(loan.client_id);
     if (!client) continue;
 
-    const charges = computeInstallmentCharges(inst, loan, todayISO);
+    const charges = computeInstallmentCharges(
+      inst,
+      loan,
+      todayISO,
+      client.daily_late_fee || 0
+    );
     if (charges.isPaid) continue;
 
     const diff = diffDaysISO(inst.due_date, todayISO);

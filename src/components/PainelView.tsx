@@ -21,6 +21,7 @@ import {
   formatCurrency,
   formatMonthBR,
   getCurrentMonthISO,
+  getPaymentInterestShare,
   getTodayISO,
   shiftMonthISO,
 } from '../utils/finance';
@@ -67,6 +68,7 @@ export const PainelView: React.FC<PainelViewProps> = ({
   const isCurrentMonth = selectedMonth === currentMonthISO;
 
   const metrics = useMemo(() => {
+    const clientMap = new Map(clients.map((c) => [c.id, c]));
     const loanMap = new Map(loans.map((l) => [l.id, l]));
     const instMap = new Map(installments.map((i) => [i.id, i]));
 
@@ -78,7 +80,8 @@ export const PainelView: React.FC<PainelViewProps> = ({
       if (inSelectedMonth) return true;
       // When viewing the current month, include earlier unpaid overdue installments
       if (isCurrentMonth && inst.due_date < `${selectedMonth}-01`) {
-        const charges = computeInstallmentCharges(inst, loan, todayISO);
+        const clientDaily = clientMap.get(loan.client_id)?.daily_late_fee || 0;
+        const charges = computeInstallmentCharges(inst, loan, todayISO, clientDaily);
         return !charges.isPaid;
       }
       return false;
@@ -121,16 +124,15 @@ export const PainelView: React.FC<PainelViewProps> = ({
     for (const inst of periodInstallments) {
       const loan = loanMap.get(inst.loan_id);
       if (!loan) continue;
-      const charges = computeInstallmentCharges(inst, loan, todayISO);
+      const clientDaily = clientMap.get(loan.client_id)?.daily_late_fee || 0;
+      const charges = computeInstallmentCharges(inst, loan, todayISO, clientDaily);
       if (charges.isPaid) continue;
 
       const mod = modalityAcc[loan.modality];
-      const unpaidRatio = inst.amount > 0 ? charges.baseRemaining / inst.amount : 0;
-      const interestRem = Number(inst.interest_amount || 0) * unpaidRatio;
 
       totalOpen += charges.totalDue;
       mod.toReceive += charges.totalDue;
-      mod.interestToReceive += interestRem + charges.totalLateCharges;
+      mod.interestToReceive += charges.interestRemaining + charges.totalLateCharges;
 
       if (charges.isLate) {
         totalLate += charges.totalDue;
@@ -147,19 +149,8 @@ export const PainelView: React.FC<PainelViewProps> = ({
       totalReceived += amount;
       mod.received += amount;
 
-      let interestPart = 0;
-      if (pay.payment_type === 'interest_only') {
-        interestPart = amount;
-      } else {
-        const inst = pay.installment_id ? instMap.get(pay.installment_id) : undefined;
-        if (inst && inst.amount > 0) {
-          interestPart = (Number(inst.interest_amount || 0) / inst.amount) * amount;
-        } else {
-          const rate = Number(loan.interest_rate || 0);
-          interestPart = rate > 0 ? (rate / (100 + rate)) * amount : 0;
-        }
-      }
-      mod.interestReceived += interestPart;
+      const inst = pay.installment_id ? instMap.get(pay.installment_id) : undefined;
+      mod.interestReceived += getPaymentInterestShare(pay, loan, inst);
     }
 
     // Capital na rua & active loans count
@@ -168,20 +159,13 @@ export const PainelView: React.FC<PainelViewProps> = ({
 
     for (const loan of loans) {
       if (loan.status === 'cancelled') continue;
+      const clientDaily = clientMap.get(loan.client_id)?.daily_late_fee || 0;
       const loanInst = installments.filter((i) => i.loan_id === loan.id);
       const loanPay = payments.filter((p) => p.loan_id === loan.id);
-      const totals = computeLoanTotals(loan, loanInst, loanPay, todayISO);
+      const totals = computeLoanTotals(loan, loanInst, loanPay, todayISO, clientDaily);
       if (totals.effectiveStatus !== 'paid') {
         activeLoansCount += 1;
-        // Principal remaining across open installments
-        let principalRem = 0;
-        for (const inst of loanInst) {
-          const ch = computeInstallmentCharges(inst, loan, todayISO);
-          if (!ch.isPaid && inst.amount > 0) {
-            principalRem += Number(inst.principal_amount || 0) * (ch.baseRemaining / inst.amount);
-          }
-        }
-        capitalOnStreet += principalRem > 0 ? principalRem : totals.totalBaseRemaining;
+        capitalOnStreet += totals.totalPrincipalRemaining;
       }
     }
 
@@ -198,7 +182,7 @@ export const PainelView: React.FC<PainelViewProps> = ({
         modalityAcc.installment_sales,
       ],
     };
-  }, [loans, installments, payments, selectedMonth, isCurrentMonth, todayISO]);
+  }, [clients, loans, installments, payments, selectedMonth, isCurrentMonth, todayISO]);
 
   const modalityIcons: Record<
     LoanModality,

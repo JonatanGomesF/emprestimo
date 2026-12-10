@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS public.clients (
   name text NOT NULL,
   whatsapp text NOT NULL,
   credit_limit numeric(12,2) NOT NULL DEFAULT 0,
+  daily_late_fee numeric(12,2) NOT NULL DEFAULT 0,
   notes text DEFAULT '',
   risk_level text NOT NULL DEFAULT 'low' CHECK (risk_level IN ('low', 'medium', 'high')),
   created_at timestamptz NOT NULL DEFAULT now()
@@ -62,6 +63,7 @@ CREATE TABLE IF NOT EXISTS public.loans (
   interest_rate numeric(6,2) NOT NULL DEFAULT 0 CHECK (interest_rate >= 0),
   late_fee_percent numeric(6,2) NOT NULL DEFAULT 2.00 CHECK (late_fee_percent >= 0),
   daily_interest_percent numeric(6,3) NOT NULL DEFAULT 0.333 CHECK (daily_interest_percent >= 0),
+  daily_late_fee numeric(12,2) NOT NULL DEFAULT 0 CHECK (daily_late_fee >= 0),
   installments_count integer NOT NULL DEFAULT 1 CHECK (installments_count >= 1),
   status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'late', 'paid', 'cancelled')),
   due_date date NOT NULL,
@@ -79,6 +81,9 @@ CREATE TABLE IF NOT EXISTS public.installments (
   principal_amount numeric(12,2) NOT NULL DEFAULT 0 CHECK (principal_amount >= 0),
   interest_amount numeric(12,2) NOT NULL DEFAULT 0 CHECK (interest_amount >= 0),
   late_fee_amount numeric(12,2) NOT NULL DEFAULT 0 CHECK (late_fee_amount >= 0),
+  principal_paid numeric(12,2) NOT NULL DEFAULT 0 CHECK (principal_paid >= 0),
+  interest_paid numeric(12,2) NOT NULL DEFAULT 0 CHECK (interest_paid >= 0),
+  late_fee_paid numeric(12,2) NOT NULL DEFAULT 0 CHECK (late_fee_paid >= 0),
   due_date date NOT NULL,
   paid_date date,
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('paid', 'late', 'pending')),
@@ -97,6 +102,10 @@ CREATE TABLE IF NOT EXISTS public.payments (
   original_amount numeric(12,2) NOT NULL DEFAULT 0,
   waived_fees_amount numeric(12,2) NOT NULL DEFAULT 0,
   final_amount numeric(12,2) NOT NULL DEFAULT 0,
+  principal_paid_amount numeric(12,2) NOT NULL DEFAULT 0,
+  interest_paid_amount numeric(12,2) NOT NULL DEFAULT 0,
+  late_fee_paid_amount numeric(12,2) NOT NULL DEFAULT 0,
+  remaining_balance_after numeric(12,2),
   paid_at timestamptz NOT NULL DEFAULT now(),
   notes text DEFAULT ''
 );
@@ -125,6 +134,27 @@ ALTER TABLE public.notifications_log ADD COLUMN IF NOT EXISTS user_id uuid DEFAU
 
 ALTER TABLE public.settings DROP CONSTRAINT IF EXISTS settings_profile_key_key;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_settings_user_id ON public.settings(user_id);
+
+-- Migração não destrutiva: diária individual e separação de juros/principal
+ALTER TABLE public.clients ADD COLUMN IF NOT EXISTS daily_late_fee numeric(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE public.loans ADD COLUMN IF NOT EXISTS daily_late_fee numeric(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE public.installments ADD COLUMN IF NOT EXISTS principal_paid numeric(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE public.installments ADD COLUMN IF NOT EXISTS interest_paid numeric(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE public.installments ADD COLUMN IF NOT EXISTS late_fee_paid numeric(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE public.payments ADD COLUMN IF NOT EXISTS principal_paid_amount numeric(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE public.payments ADD COLUMN IF NOT EXISTS interest_paid_amount numeric(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE public.payments ADD COLUMN IF NOT EXISTS late_fee_paid_amount numeric(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE public.payments ADD COLUMN IF NOT EXISTS remaining_balance_after numeric(12,2);
+
+-- Backfill seguro de parcelas já quitadas antes desta migração (preserva histórico)
+UPDATE public.installments
+SET
+  principal_paid = principal_amount,
+  interest_paid = interest_amount
+WHERE status = 'paid'
+  AND paid_amount >= amount - 0.01
+  AND principal_paid = 0
+  AND interest_paid = 0;
 
 -- Índices para performance
 CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON public.subscriptions(user_id);

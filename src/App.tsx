@@ -31,6 +31,8 @@ import {
   recordLoanPaymentInDb,
   saveThemePreference,
   seedDatabaseWithPortugueseDemo,
+  updateInstallmentInDb,
+  updateLoanInDb,
   updateSettingsInDb,
   upsertClientInDb,
 } from './services/dataService';
@@ -40,6 +42,8 @@ import {
 } from './services/subscriptionService';
 import type {
   AppSettings,
+  Installment,
+  Loan,
   LoanModality,
   PaymentMethod,
   PaymentType,
@@ -302,7 +306,9 @@ export function App() {
     name: string;
     whatsapp: string;
     credit_limit: number;
+    daily_late_fee: number;
     notes: string;
+    applyDailyToActiveLoans?: boolean;
   }) => {
     await upsertClientInDb(payload, useLocalMode);
     await loadData(true);
@@ -321,6 +327,7 @@ export function App() {
     title: string;
     principal_amount: number;
     interest_rate: number;
+    daily_late_fee: number;
     installments_count: number;
     first_due_date: string;
     installment_due_dates: string[];
@@ -328,6 +335,72 @@ export function App() {
     await createLoanInDb(payload, useLocalMode);
     await loadData(true);
     showToast('Contrato criado com sucesso!');
+  };
+
+  const handleUpdateLoan = async (payload: {
+    loan: Loan;
+    title: string;
+    modality: LoanModality;
+    principal_amount: number;
+    interest_rate: number;
+    daily_late_fee: number;
+  }) => {
+    if (!snapshot) throw new Error('Dados não carregados.');
+    const client = snapshot.clients.find((c) => c.id === payload.loan.client_id);
+    const loanInstallments = snapshot.installments.filter(
+      (i) => i.loan_id === payload.loan.id
+    );
+    const clientAllLoans = snapshot.loans.filter(
+      (l) => l.client_id === payload.loan.client_id
+    );
+    const clientLoanIds = new Set(clientAllLoans.map((l) => l.id));
+    const clientAllInstallments = snapshot.installments.filter((i) =>
+      clientLoanIds.has(i.loan_id)
+    );
+
+    await updateLoanInDb({
+      ...payload,
+      loanInstallments,
+      clientAllLoans,
+      clientAllInstallments,
+      clientDailyLateFee: Number(client?.daily_late_fee || 0),
+      useLocalMode,
+    });
+    await loadData(true);
+    showToast('Contrato atualizado com sucesso!');
+  };
+
+  const handleUpdateInstallment = async (payload: {
+    installment: Installment;
+    loan: Loan;
+    principal_amount: number;
+    interest_amount: number;
+    late_fee_amount: number;
+    due_date: string;
+  }) => {
+    if (!snapshot) throw new Error('Dados não carregados.');
+    const client = snapshot.clients.find((c) => c.id === payload.loan.client_id);
+    const loanInstallments = snapshot.installments.filter(
+      (i) => i.loan_id === payload.loan.id
+    );
+    const clientAllLoans = snapshot.loans.filter(
+      (l) => l.client_id === payload.loan.client_id
+    );
+    const clientLoanIds = new Set(clientAllLoans.map((l) => l.id));
+    const clientAllInstallments = snapshot.installments.filter((i) =>
+      clientLoanIds.has(i.loan_id)
+    );
+
+    await updateInstallmentInDb({
+      ...payload,
+      loanInstallments,
+      clientAllLoans,
+      clientAllInstallments,
+      clientDailyLateFee: Number(client?.daily_late_fee || 0),
+      useLocalMode,
+    });
+    await loadData(true);
+    showToast('Parcela atualizada com sucesso!');
   };
 
   const handleConfirmPayment = async (params: {
@@ -635,6 +708,8 @@ export function App() {
                   setNewLoanClientId(clientId);
                   setNewLoanOpen(true);
                 }}
+                onUpdateLoan={handleUpdateLoan}
+                onUpdateInstallment={handleUpdateInstallment}
                 onRequireAuth={requireAuth}
               />
             )}
@@ -661,6 +736,8 @@ export function App() {
                   setActiveTab('clientes');
                 }}
                 onConfirmPayment={handleConfirmPayment}
+                onUpdateLoan={handleUpdateLoan}
+                onUpdateInstallment={handleUpdateInstallment}
                 onRequireAuth={requireAuth}
               />
             )}

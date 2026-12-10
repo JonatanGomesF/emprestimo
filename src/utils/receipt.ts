@@ -59,18 +59,24 @@ export function downloadReceiptPDF(data: ReceiptData) {
 
   // Payment breakdown
   doc.setFillColor(255, 255, 255);
-  doc.roundedRect(16, 100, 178, 76, 4, 4, 'FD');
+  doc.roundedRect(16, 100, 178, 92, 4, 4, 'FD');
 
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.text('Resumo Financeiro da Operação', 22, 110);
 
+  const principalPaid = Number(payment.principal_paid_amount || 0);
+  const interestFeesPaid =
+    Number(payment.interest_paid_amount || 0) + Number(payment.late_fee_paid_amount || 0);
+
   const rows: Array<[string, string, boolean?]> = [
     ['Tipo de Pagamento', PAYMENT_TYPE_LABELS[payment.payment_type]],
     ['Forma de Pagamento', PAYMENT_METHOD_LABELS[payment.payment_method]],
     ['Data do Pagamento', formatDateBR(payment.paid_at)],
     ['Valor Original', formatCurrency(payment.original_amount)],
+    ['Abatimento no Principal', formatCurrency(principalPaid)],
+    ['Juros / Diárias Pagos', formatCurrency(interestFeesPaid)],
     ['Juros / Multas Perdoados', formatCurrency(payment.waived_fees_amount)],
     ['Valor Final Pago', formatCurrency(payment.final_amount), true],
     ['Saldo Devedor Restante', formatCurrency(remainingBalance)],
@@ -83,14 +89,14 @@ export function downloadReceiptPDF(data: ReceiptData) {
     doc.setTextColor(highlight ? 22 : 71, highlight ? 163 : 85, highlight ? 74 : 105);
     doc.text(label, 22, y);
     doc.text(value, 188, y, { align: 'right' });
-    y += 8;
+    y += 7.5;
   }
 
   if (payment.notes) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9.5);
     doc.setTextColor(100, 116, 139);
-    doc.text(`Observações: ${payment.notes}`, 16, 188, { maxWidth: 178 });
+    doc.text(`Observações: ${payment.notes}`, 16, 202, { maxWidth: 178 });
   }
 
   doc.setDrawColor(226, 232, 240);
@@ -119,6 +125,16 @@ export function buildReceiptWhatsAppUrl(data: ReceiptData): string {
     `• Data: ${formatDateBR(payment.paid_at)}`,
     `• Valor Pago: *${formatCurrency(payment.final_amount)}*`,
   ];
+
+  const principalPaid = Number(payment.principal_paid_amount || 0);
+  const interestFeesPaid =
+    Number(payment.interest_paid_amount || 0) + Number(payment.late_fee_paid_amount || 0);
+  if (principalPaid > 0) {
+    lines.push(`• Abatido no Principal: ${formatCurrency(principalPaid)}`);
+  }
+  if (interestFeesPaid > 0) {
+    lines.push(`• Juros / Diárias Pagos: ${formatCurrency(interestFeesPaid)}`);
+  }
 
   if (payment.waived_fees_amount > 0) {
     lines.push(`• Desconto/Perdão de Encargos: ${formatCurrency(payment.waived_fees_amount)}`);

@@ -22,6 +22,7 @@ interface NewLoanModalProps {
     title: string;
     principal_amount: number;
     interest_rate: number;
+    daily_late_fee: number;
     installments_count: number;
     first_due_date: string;
     installment_due_dates: string[];
@@ -46,6 +47,7 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
   const [title, setTitle] = useState('');
   const [principal, setPrincipal] = useState('1000');
   const [interestRate, setInterestRate] = useState('15');
+  const [dailyLateFee, setDailyLateFee] = useState('0');
   const [installmentsCount, setInstallmentsCount] = useState('3');
   const [dueDates, setDueDates] = useState<string[]>(() =>
     buildMonthlyDates(getTodayISO(), 3)
@@ -57,19 +59,31 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const today = getTodayISO();
-    setClientId(preselectedClientId || clients[0]?.id || '');
+    const initialClientId = preselectedClientId || clients[0]?.id || '';
+    const initialClient = clients.find((c) => c.id === initialClientId);
+    setClientId(initialClientId);
     setModality('fixed_installments');
     setTitle('');
     setPrincipal('1000');
     setInterestRate('15');
+    setDailyLateFee(String(initialClient?.daily_late_fee || 0));
     setInstallmentsCount('3');
     setDueDates(buildMonthlyDates(today, 3));
     setEditedIndices(new Set());
     setError(null);
   }, [open, preselectedClientId, clients]);
 
+  const handleSelectClient = (nextId: string) => {
+    setClientId(nextId);
+    const chosen = clients.find((c) => c.id === nextId);
+    if (chosen) {
+      setDailyLateFee(String(chosen.daily_late_fee || 0));
+    }
+  };
+
   const principalNum = parseCurrencyInput(principal);
   const interestNum = parseCurrencyInput(interestRate);
+  const dailyFeeNum = parseCurrencyInput(dailyLateFee);
   const countNum =
     modality === 'open_credit'
       ? 1
@@ -104,7 +118,6 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
     setDueDates((prev) => {
       const next = Array.from({ length: countNum }, (_, i) => prev[i] || addMonthsISO(value, i));
       next[idx] = value;
-      // When changing 1st due date, automatically shift subsequent dates not manually edited
       if (idx === 0) {
         for (let i = 1; i < countNum; i++) {
           if (!editedIndices.has(i)) {
@@ -149,6 +162,7 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
         title: title.trim() || MODALITY_LABELS[modality],
         principal_amount: principalNum,
         interest_rate: interestNum,
+        daily_late_fee: dailyFeeNum,
         installments_count: countNum,
         first_due_date: visibleDueDates[0],
         installment_due_dates: visibleDueDates,
@@ -175,7 +189,7 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
           </label>
           <select
             value={clientId}
-            onChange={(e) => setClientId(e.target.value)}
+            onChange={(e) => handleSelectClient(e.target.value)}
             required
             className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
           >
@@ -185,6 +199,7 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
               clients.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
+                  {c.daily_late_fee > 0 ? ` (Diária ${formatCurrency(c.daily_late_fee)})` : ''}
                 </option>
               ))
             )}
@@ -229,7 +244,7 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
           />
         </div>
 
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 gap-2.5">
           <div>
             <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)] truncate">
               Capital (R$) *
@@ -258,8 +273,22 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
           </div>
 
           <div>
+            <label className="mb-1 block text-xs font-semibold text-amber-400 truncate">
+              DIÁRIA (R$/dia)
+            </label>
+            <input
+              type="text"
+              inputMode="decimal"
+              value={dailyLateFee}
+              onChange={(e) => setDailyLateFee(e.target.value)}
+              placeholder="Ex.: 50.00"
+              className="w-full rounded-2xl border border-amber-500/35 bg-[var(--bg-elevated)] px-3 py-2.5 text-sm font-bold tabular-nums text-[var(--text-primary)] focus:border-amber-400 focus:outline-none"
+            />
+          </div>
+
+          <div>
             <label className="mb-1 block text-xs font-semibold text-[var(--text-secondary)] truncate">
-              Parcelas
+              Qtd. Parcelas
             </label>
             <input
               type="number"

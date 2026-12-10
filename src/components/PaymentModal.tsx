@@ -17,10 +17,11 @@ import type {
 import {
   PAYMENT_METHOD_LABELS,
   PAYMENT_TYPE_LABELS,
+  allocatePayment,
   computeInstallmentCharges,
-  computeLoanTotals,
   formatCurrency,
   formatDateBR,
+  getInstallmentSplit,
   getTodayISO,
   parseCurrencyInput,
 } from '../utils/finance';
@@ -69,7 +70,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const openInstallments = useMemo(
     () =>
       loanInstallments
-        .filter((i) => i.status !== 'paid' && i.paid_amount < i.amount)
+        .filter((i) => !getInstallmentSplit(i).isBasePaid)
         .sort((a, b) => a.due_date.localeCompare(b.due_date)),
     [loanInstallments]
   );
@@ -117,63 +118,78 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         suggestedFinal: 0,
         finalToPay: 0,
         projectedRemaining: 0,
+        principalPaidPreview: 0,
+        interestPaidPreview: 0,
+        lateFeePaidPreview: 0,
         parsedPartial: null as number | null,
       };
     }
 
-    const loanTotals = computeLoanTotals(loan, loanInstallments, [], todayISO);
+    const clientDaily = client?.daily_late_fee || 0;
+    const defaultAlloc = allocatePayment({
+      loan,
+      loanInstallments,
+      targetInstallmentId: activeInst?.id || null,
+      paymentType,
+      paidDate,
+      partialAmount: null,
+      waiveFees,
+      todayISO,
+      clientDailyLateFee: clientDaily,
+    });
+
+    const parsedPartial = partialInput.trim() ? parseCurrencyInput(partialInput) : null;
+    const actualAlloc =
+      parsedPartial !== null && parsedPartial > 0
+        ? allocatePayment({
+            loan,
+            loanInstallments,
+            targetInstallmentId: activeInst?.id || null,
+            paymentType,
+            paidDate,
+            partialAmount: parsedPartial,
+            waiveFees,
+            todayISO,
+            clientDailyLateFee: clientDaily,
+          })
+        : defaultAlloc;
+
     const instCharges = activeInst
-      ? computeInstallmentCharges(activeInst, loan, todayISO)
+      ? computeInstallmentCharges(activeInst, loan, todayISO, clientDaily)
       : null;
 
-    let originalAmount = 0;
-    let lateCharges = 0;
-
-    if (paymentType === 'full_payoff') {
-      originalAmount = loanTotals.totalDue;
-      lateCharges = loanTotals.totalLateCharges;
-    } else if (activeInst && instCharges) {
-      lateCharges = instCharges.totalLateCharges;
-      if (paymentType === 'interest_only') {
-        originalAmount = Number(
-          (Number(activeInst.interest_amount || 0) + lateCharges).toFixed(2)
-        );
-      } else if (paymentType === 'principal_only') {
-        const principalPart = Math.min(
-          instCharges.baseRemaining,
-          Number(activeInst.principal_amount || instCharges.baseRemaining)
-        );
-        originalAmount = Number((principalPart + lateCharges).toFixed(2));
-      } else {
-        originalAmount = instCharges.totalDue;
-      }
-    }
-
-    const waivedAmount = waiveFees ? lateCharges : 0;
-    const suggestedFinal = Math.max(0, Number((originalAmount - waivedAmount).toFixed(2)));
-    const parsedPartial = partialInput.trim() ? parseCurrencyInput(partialInput) : null;
-    const finalToPay =
-      parsedPartial !== null && parsedPartial > 0 ? parsedPartial : suggestedFinal;
-
-    const effectiveContractDue = Math.max(
-      0,
-      Number((loanTotals.totalDue - waivedAmount).toFixed(2))
-    );
-    const projectedRemaining = Math.max(
-      0,
-      Number((effectiveContractDue - finalToPay).toFixed(2))
-    );
+    const lateCharges =
+      paymentType === 'full_payoff'
+        ? loanInstallments.reduce(
+            (acc, inst) =>
+              acc + computeInstallmentCharges(inst, loan, todayISO, clientDaily).totalLateCharges,
+            0
+          )
+        : instCharges?.totalLateCharges || 0;
 
     return {
-      originalAmount,
+      originalAmount: actualAlloc.originalAmount,
       lateCharges,
-      waivedAmount,
-      suggestedFinal,
-      finalToPay,
-      projectedRemaining,
+      waivedAmount: actualAlloc.waivedFeesAmount,
+      suggestedFinal: defaultAlloc.finalAmount,
+      finalToPay: actualAlloc.finalAmount,
+      projectedRemaining: actualAlloc.remainingBalanceAfter,
+      principalPaidPreview: actualAlloc.principalPaidAmount,
+      interestPaidPreview: actualAlloc.interestPaidAmount,
+      lateFeePaidPreview: actualAlloc.lateFeePaidAmount,
       parsedPartial,
     };
-  }, [loan, loanInstallments, activeInst, paymentType, waiveFees, partialInput, todayISO]);
+  }, [
+    loan,
+    client,
+    loanInstallments,
+    activeInst,
+    paymentType,
+    paidDate,
+    waiveFees,
+    partialInput,
+    todayISO,
+  ]);
 
   if (!loan || !client) return null;
 
@@ -305,7 +321,12 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5 text-xs font-semibold text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
               >
                 {openInstallments.map((inst) => {
-                  const ch = computeInstallmentCharges(inst, loan, todayISO);
+                  const ch = computeInstallmentCharges(
+                    inst,
+                    loan,
+                    todayISO,
+                    client?.daily_late_fee || 0
+                  );
                   return (
                     <option key={inst.id} value={inst.id}>
                       Parcela {inst.installment_number}/{loan.installments_count} • Venc.{' '}
@@ -460,6 +481,16 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               <span className="font-bold text-[var(--text-primary)]">Total a receber agora</span>
               <span className="text-base font-black tabular-nums text-emerald-400">
                 {formatCurrency(calculation.finalToPay)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-[var(--text-muted)]">Alocação da operação</span>
+              <span className="font-semibold tabular-nums text-[var(--text-secondary)]">
+                Principal {formatCurrency(calculation.principalPaidPreview)} • Juros{' '}
+                {formatCurrency(calculation.interestPaidPreview)}
+                {calculation.lateFeePaidPreview > 0
+                  ? ` • Multa ${formatCurrency(calculation.lateFeePaidPreview)}`
+                  : ''}
               </span>
             </div>
             <div className="flex items-center justify-between text-[11px]">

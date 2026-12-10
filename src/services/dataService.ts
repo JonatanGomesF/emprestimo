@@ -14,10 +14,12 @@ import type {
 } from '../types/database';
 import {
   addMonthsISO,
+  allocatePayment,
   calculateClientRiskLevel,
-  computeInstallmentCharges,
   computeLoanTotals,
+  getInstallmentSplit,
   getTodayISO,
+  roundMoney,
 } from '../utils/finance';
 import { buildPortugueseSeedData } from './seedData';
 
@@ -112,6 +114,7 @@ function normalizeClient(row: Record<string, unknown>): Client {
     name: String(row.name || ''),
     whatsapp: String(row.whatsapp || ''),
     credit_limit: Number(row.credit_limit || 0),
+    daily_late_fee: Number(row.daily_late_fee || 0),
     notes: String(row.notes || ''),
     risk_level: (row.risk_level as Client['risk_level']) || 'low',
     created_at: String(row.created_at || new Date().toISOString()),
@@ -126,8 +129,9 @@ function normalizeLoan(row: Record<string, unknown>): Loan {
     title: String(row.title || ''),
     principal_amount: Number(row.principal_amount || 0),
     interest_rate: Number(row.interest_rate || 0),
-    late_fee_percent: Number(row.late_fee_percent ?? 2),
-    daily_interest_percent: Number(row.daily_interest_percent ?? 0.333),
+    late_fee_percent: Number(row.late_fee_percent ?? 0),
+    daily_interest_percent: Number(row.daily_interest_percent ?? 0),
+    daily_late_fee: Number(row.daily_late_fee || 0),
     installments_count: Number(row.installments_count || 1),
     status: (row.status as Loan['status']) || 'active',
     due_date: String(row.due_date || getTodayISO()),
@@ -137,7 +141,7 @@ function normalizeLoan(row: Record<string, unknown>): Loan {
 }
 
 function normalizeInstallment(row: Record<string, unknown>): Installment {
-  return {
+  const base: Installment = {
     id: String(row.id),
     loan_id: String(row.loan_id),
     installment_number: Number(row.installment_number || 1),
@@ -145,11 +149,20 @@ function normalizeInstallment(row: Record<string, unknown>): Installment {
     principal_amount: Number(row.principal_amount || 0),
     interest_amount: Number(row.interest_amount || 0),
     late_fee_amount: Number(row.late_fee_amount || 0),
+    principal_paid: Number(row.principal_paid || 0),
+    interest_paid: Number(row.interest_paid || 0),
+    late_fee_paid: Number(row.late_fee_paid || 0),
     due_date: String(row.due_date || getTodayISO()),
     paid_date: row.paid_date ? String(row.paid_date) : null,
     status: (row.status as Installment['status']) || 'pending',
     paid_amount: Number(row.paid_amount || 0),
     created_at: row.created_at ? String(row.created_at) : undefined,
+  };
+  const split = getInstallmentSplit(base);
+  return {
+    ...base,
+    principal_paid: split.principalPaid,
+    interest_paid: split.interestPaid,
   };
 }
 
@@ -163,6 +176,13 @@ function normalizePayment(row: Record<string, unknown>): Payment {
     original_amount: Number(row.original_amount || 0),
     waived_fees_amount: Number(row.waived_fees_amount || 0),
     final_amount: Number(row.final_amount || 0),
+    principal_paid_amount: Number(row.principal_paid_amount || 0),
+    interest_paid_amount: Number(row.interest_paid_amount || 0),
+    late_fee_paid_amount: Number(row.late_fee_paid_amount || 0),
+    remaining_balance_after:
+      row.remaining_balance_after !== undefined && row.remaining_balance_after !== null
+        ? Number(row.remaining_balance_after)
+        : null,
     paid_at: String(row.paid_at || new Date().toISOString()),
     notes: String(row.notes || ''),
   };
@@ -292,7 +312,6 @@ export async function seedDatabaseWithPortugueseDemo(
 
   const userId = await requireSupabaseUserId();
 
-  // Insert in dependency order scoped to current user_id
   const { error: clientsErr } = await supabase
     .from('clients')
     .insert(seed.clients.map((c) => ({ ...c, user_id: userId })));
@@ -350,13 +369,17 @@ export interface ClientPayload {
   name: string;
   whatsapp: string;
   credit_limit: number;
+  daily_late_fee: number;
   notes: string;
+  applyDailyToActiveLoans?: boolean;
 }
 
 export async function upsertClientInDb(
   payload: ClientPayload,
   useLocalMode: boolean
 ): Promise<Client> {
+  const cleanDaily = Math.max(0, roundMoney(payload.daily_late_fee));
+
   if (useLocalMode || !isSupabaseConfigured || !supabase) {
     const current = readLocalPreview();
     if (payload.id) {
@@ -367,12 +390,20 @@ export async function upsertClientInDb(
               name: payload.name,
               whatsapp: payload.whatsapp,
               credit_limit: payload.credit_limit,
+              daily_late_fee: cleanDaily,
               notes: payload.notes,
             }
           : c
       );
+      const updatedLoans = payload.applyDailyToActiveLoans
+        ? current.loans.map((l) =>
+            l.client_id === payload.id && l.status !== 'paid' && l.status !== 'cancelled'
+              ? { ...l, daily_late_fee: cleanDaily }
+              : l
+          )
+        : current.loans;
       const found = updatedList.find((c) => c.id === payload.id)!;
-      saveLocalPreview({ ...current, clients: updatedList });
+      saveLocalPreview({ ...current, clients: updatedList, loans: updatedLoans });
       return found;
     }
     const created: Client = {
@@ -380,6 +411,7 @@ export async function upsertClientInDb(
       name: payload.name,
       whatsapp: payload.whatsapp,
       credit_limit: payload.credit_limit,
+      daily_late_fee: cleanDaily,
       notes: payload.notes,
       risk_level: 'low',
       created_at: new Date().toISOString(),
@@ -395,12 +427,27 @@ export async function upsertClientInDb(
         name: payload.name,
         whatsapp: payload.whatsapp,
         credit_limit: payload.credit_limit,
+        daily_late_fee: cleanDaily,
         notes: payload.notes,
       })
       .eq('id', payload.id)
       .select()
       .single();
     if (error) throw new Error(`Erro ao atualizar cliente: ${error.message}`);
+
+    if (payload.applyDailyToActiveLoans) {
+      // Strictly scoped to this single client_id only
+      const { error: loansErr } = await supabase
+        .from('loans')
+        .update({ daily_late_fee: cleanDaily })
+        .eq('client_id', payload.id)
+        .neq('status', 'paid')
+        .neq('status', 'cancelled');
+      if (loansErr) {
+        throw new Error(`Cliente atualizado, mas houve erro ao atualizar diária dos contratos: ${loansErr.message}`);
+      }
+    }
+
     return normalizeClient(data as Record<string, unknown>);
   }
 
@@ -412,6 +459,7 @@ export async function upsertClientInDb(
       name: payload.name,
       whatsapp: payload.whatsapp,
       credit_limit: payload.credit_limit,
+      daily_late_fee: cleanDaily,
       notes: payload.notes,
       risk_level: 'low',
     })
@@ -447,11 +495,10 @@ export interface CreateLoanPayload {
   title: string;
   principal_amount: number;
   interest_rate: number;
+  daily_late_fee: number;
   installments_count: number;
   first_due_date: string;
   installment_due_dates?: string[];
-  late_fee_percent?: number;
-  daily_interest_percent?: number;
 }
 
 export async function createLoanInDb(
@@ -478,6 +525,7 @@ export async function createLoanInDb(
   const earliestDueDate = [...resolvedDates].sort()[0] || payload.first_due_date;
   const referenceMonth = earliestDueDate.slice(0, 7);
   const hasAnyLate = resolvedDates.some((d) => d < today);
+  const cleanDaily = Math.max(0, roundMoney(payload.daily_late_fee));
 
   const newLoan: Loan = {
     id: loanId,
@@ -486,8 +534,9 @@ export async function createLoanInDb(
     title: payload.title.trim() || 'Contrato de Empréstimo',
     principal_amount: payload.principal_amount,
     interest_rate: payload.interest_rate,
-    late_fee_percent: payload.late_fee_percent ?? 2,
-    daily_interest_percent: payload.daily_interest_percent ?? 0.333,
+    late_fee_percent: 0,
+    daily_interest_percent: 0,
+    daily_late_fee: cleanDaily,
     installments_count: count,
     status: hasAnyLate ? 'late' : 'active',
     due_date: earliestDueDate,
@@ -510,6 +559,9 @@ export async function createLoanInDb(
       principal_amount: pSlice,
       interest_amount: iSlice,
       late_fee_amount: 0,
+      principal_paid: 0,
+      interest_paid: 0,
+      late_fee_paid: 0,
       due_date: due,
       paid_date: null,
       status: due < today ? 'late' : 'pending',
@@ -522,7 +574,13 @@ export async function createLoanInDb(
     const updatedLoans = [newLoan, ...current.loans];
     const updatedInstallments = [...current.installments, ...generatedInstallments];
     const clientLoans = updatedLoans.filter((l) => l.client_id === payload.client_id);
-    const risk = calculateClientRiskLevel(clientLoans, updatedInstallments, today);
+    const clientObj = current.clients.find((c) => c.id === payload.client_id);
+    const risk = calculateClientRiskLevel(
+      clientLoans,
+      updatedInstallments,
+      today,
+      clientObj?.daily_late_fee || 0
+    );
 
     saveLocalPreview({
       ...current,
@@ -546,8 +604,9 @@ export async function createLoanInDb(
       title: newLoan.title,
       principal_amount: newLoan.principal_amount,
       interest_rate: newLoan.interest_rate,
-      late_fee_percent: newLoan.late_fee_percent,
-      daily_interest_percent: newLoan.daily_interest_percent,
+      late_fee_percent: 0,
+      daily_interest_percent: 0,
+      daily_late_fee: newLoan.daily_late_fee,
       installments_count: newLoan.installments_count,
       status: newLoan.status,
       due_date: newLoan.due_date,
@@ -569,6 +628,216 @@ export async function createLoanInDb(
       normalizeInstallment(i as Record<string, unknown>)
     ),
   };
+}
+
+export interface UpdateLoanPayload {
+  loan: Loan;
+  title: string;
+  modality: LoanModality;
+  principal_amount: number;
+  interest_rate: number;
+  daily_late_fee: number;
+  loanInstallments: Installment[];
+  clientAllLoans: Loan[];
+  clientAllInstallments: Installment[];
+  clientDailyLateFee: number;
+  useLocalMode: boolean;
+}
+
+export async function updateLoanInDb(payload: UpdateLoanPayload): Promise<Loan> {
+  const today = getTodayISO();
+  const updatedLoanBase: Loan = {
+    ...payload.loan,
+    title: payload.title.trim() || payload.loan.title,
+    modality: payload.modality,
+    principal_amount: Math.max(0, roundMoney(payload.principal_amount)),
+    interest_rate: Math.max(0, roundMoney(payload.interest_rate)),
+    daily_late_fee: Math.max(0, roundMoney(payload.daily_late_fee)),
+  };
+
+  const totals = computeLoanTotals(
+    updatedLoanBase,
+    payload.loanInstallments,
+    [],
+    today,
+    payload.clientDailyLateFee
+  );
+
+  const updatedLoan: Loan = {
+    ...updatedLoanBase,
+    status: totals.effectiveStatus,
+    due_date: totals.nextDueDate,
+  };
+
+  const updatedRisk = calculateClientRiskLevel(
+    payload.clientAllLoans.map((l) => (l.id === updatedLoan.id ? updatedLoan : l)),
+    payload.clientAllInstallments,
+    today,
+    payload.clientDailyLateFee
+  );
+
+  if (payload.useLocalMode || !isSupabaseConfigured || !supabase) {
+    const current = readLocalPreview();
+    saveLocalPreview({
+      ...current,
+      loans: current.loans.map((l) => (l.id === updatedLoan.id ? updatedLoan : l)),
+      clients: current.clients.map((c) =>
+        c.id === updatedLoan.client_id ? { ...c, risk_level: updatedRisk } : c
+      ),
+    });
+    return updatedLoan;
+  }
+
+  const { data, error } = await supabase
+    .from('loans')
+    .update({
+      title: updatedLoan.title,
+      modality: updatedLoan.modality,
+      principal_amount: updatedLoan.principal_amount,
+      interest_rate: updatedLoan.interest_rate,
+      daily_late_fee: updatedLoan.daily_late_fee,
+      status: updatedLoan.status,
+      due_date: updatedLoan.due_date,
+    })
+    .eq('id', updatedLoan.id)
+    .select()
+    .single();
+  if (error) throw new Error(`Erro ao atualizar contrato: ${error.message}`);
+
+  await supabase
+    .from('clients')
+    .update({ risk_level: updatedRisk })
+    .eq('id', updatedLoan.client_id);
+
+  return normalizeLoan(data as Record<string, unknown>);
+}
+
+export interface UpdateInstallmentPayload {
+  installment: Installment;
+  loan: Loan;
+  loanInstallments: Installment[];
+  clientAllLoans: Loan[];
+  clientAllInstallments: Installment[];
+  clientDailyLateFee: number;
+  principal_amount: number;
+  interest_amount: number;
+  late_fee_amount: number;
+  due_date: string;
+  useLocalMode: boolean;
+}
+
+export async function updateInstallmentInDb(
+  payload: UpdateInstallmentPayload
+): Promise<Installment> {
+  const today = getTodayISO();
+  const cleanPrincipal = Math.max(0, roundMoney(payload.principal_amount));
+  const cleanInterest = Math.max(0, roundMoney(payload.interest_amount));
+  const cleanLateFee = Math.max(0, roundMoney(payload.late_fee_amount));
+  const newTotal = roundMoney(cleanPrincipal + cleanInterest);
+
+  const prevSplit = getInstallmentSplit(payload.installment);
+  const principalPaid = Math.min(cleanPrincipal, prevSplit.principalPaid);
+  const interestPaid = Math.min(cleanInterest, prevSplit.interestPaid);
+  const paidAmount = roundMoney(principalPaid + interestPaid);
+
+  const isFullyCovered =
+    cleanPrincipal - principalPaid <= 0.01 && cleanInterest - interestPaid <= 0.01;
+  const nextStatus: Installment['status'] = isFullyCovered
+    ? 'paid'
+    : payload.due_date < today
+    ? 'late'
+    : 'pending';
+
+  const updatedInst: Installment = {
+    ...payload.installment,
+    principal_amount: cleanPrincipal,
+    interest_amount: cleanInterest,
+    amount: newTotal,
+    late_fee_amount: cleanLateFee,
+    principal_paid: principalPaid,
+    interest_paid: interestPaid,
+    paid_amount: paidAmount,
+    due_date: payload.due_date,
+    status: nextStatus,
+    paid_date: isFullyCovered
+      ? payload.installment.paid_date || today
+      : null,
+  };
+
+  // Recalculate ONLY parent loan & client risk (preserving all other installments & payment history)
+  const updatedLoanInstallments = payload.loanInstallments.map((i) =>
+    i.id === updatedInst.id ? updatedInst : i
+  );
+  const loanTotals = computeLoanTotals(
+    payload.loan,
+    updatedLoanInstallments,
+    [],
+    today,
+    payload.clientDailyLateFee
+  );
+  const updatedLoan: Loan = {
+    ...payload.loan,
+    status: loanTotals.effectiveStatus,
+    due_date: loanTotals.nextDueDate,
+  };
+
+  const mergedClientInsts = [
+    ...payload.clientAllInstallments.filter((i) => i.loan_id !== payload.loan.id),
+    ...updatedLoanInstallments,
+  ];
+  const updatedRisk = calculateClientRiskLevel(
+    payload.clientAllLoans.map((l) => (l.id === updatedLoan.id ? updatedLoan : l)),
+    mergedClientInsts,
+    today,
+    payload.clientDailyLateFee
+  );
+
+  if (payload.useLocalMode || !isSupabaseConfigured || !supabase) {
+    const current = readLocalPreview();
+    saveLocalPreview({
+      ...current,
+      installments: current.installments.map((i) =>
+        i.id === updatedInst.id ? updatedInst : i
+      ),
+      loans: current.loans.map((l) => (l.id === updatedLoan.id ? updatedLoan : l)),
+      clients: current.clients.map((c) =>
+        c.id === payload.loan.client_id ? { ...c, risk_level: updatedRisk } : c
+      ),
+    });
+    return updatedInst;
+  }
+
+  const { data, error } = await supabase
+    .from('installments')
+    .update({
+      principal_amount: updatedInst.principal_amount,
+      interest_amount: updatedInst.interest_amount,
+      amount: updatedInst.amount,
+      late_fee_amount: updatedInst.late_fee_amount,
+      principal_paid: updatedInst.principal_paid,
+      interest_paid: updatedInst.interest_paid,
+      paid_amount: updatedInst.paid_amount,
+      due_date: updatedInst.due_date,
+      status: updatedInst.status,
+      paid_date: updatedInst.paid_date,
+    })
+    .eq('id', updatedInst.id)
+    .select()
+    .single();
+  if (error) throw new Error(`Erro ao atualizar parcela: ${error.message}`);
+
+  const { error: loanErr } = await supabase
+    .from('loans')
+    .update({ status: updatedLoan.status, due_date: updatedLoan.due_date })
+    .eq('id', updatedLoan.id);
+  if (loanErr) throw new Error(`Erro ao atualizar contrato: ${loanErr.message}`);
+
+  await supabase
+    .from('clients')
+    .update({ risk_level: updatedRisk })
+    .eq('id', payload.loan.client_id);
+
+  return normalizeInstallment(data as Record<string, unknown>);
 }
 
 export interface RecordPaymentParams {
@@ -607,155 +876,51 @@ export async function recordLoanPaymentInDb(
   } = params;
 
   const today = getTodayISO();
-  const sortedOpen = [...loanInstallments]
-    .filter((i) => i.status !== 'paid' && i.paid_amount < i.amount)
-    .sort((a, b) => a.due_date.localeCompare(b.due_date));
-
-  const targetInst =
-    (targetInstallmentId
-      ? sortedOpen.find((i) => i.id === targetInstallmentId)
-      : sortedOpen[0]) || sortedOpen[0] || null;
-
-  const targetCharges = targetInst
-    ? computeInstallmentCharges(targetInst, loan, today)
-    : null;
-
-  const loanTotals = computeLoanTotals(loan, loanInstallments, [], today);
-
-  let originalAmount = 0;
-  let waivedFeesAmount = 0;
-
-  if (paymentType === 'full_payoff') {
-    originalAmount = loanTotals.totalDue;
-    waivedFeesAmount = waiveFees ? loanTotals.totalLateCharges : 0;
-  } else if (targetInst && targetCharges) {
-    if (paymentType === 'interest_only') {
-      const interestDue = Number(targetInst.interest_amount || 0);
-      originalAmount = Number((interestDue + targetCharges.totalLateCharges).toFixed(2));
-      waivedFeesAmount = waiveFees ? targetCharges.totalLateCharges : 0;
-    } else if (paymentType === 'principal_only') {
-      const principalDue = Math.min(
-        targetCharges.baseRemaining,
-        Number(targetInst.principal_amount || targetCharges.baseRemaining)
-      );
-      originalAmount = Number((principalDue + targetCharges.totalLateCharges).toFixed(2));
-      waivedFeesAmount = waiveFees ? targetCharges.totalLateCharges : 0;
-    } else {
-      originalAmount = targetCharges.totalDue;
-      waivedFeesAmount = waiveFees ? targetCharges.totalLateCharges : 0;
-    }
-  }
-
-  const computedDefaultFinal = Math.max(0, Number((originalAmount - waivedFeesAmount).toFixed(2)));
-  const finalAmount =
-    partialAmount !== null && partialAmount > 0
-      ? Number(partialAmount.toFixed(2))
-      : computedDefaultFinal;
-
-  const effectiveType: PaymentType =
-    partialAmount !== null && partialAmount > 0 && paymentType !== 'full_payoff'
-      ? 'partial'
-      : paymentType;
+  const allocation = allocatePayment({
+    loan,
+    loanInstallments,
+    targetInstallmentId,
+    paymentType,
+    paidDate,
+    partialAmount,
+    waiveFees,
+    todayISO: today,
+    clientDailyLateFee: client.daily_late_fee,
+  });
 
   const paymentRow: Payment = {
     id: crypto.randomUUID(),
     loan_id: loan.id,
-    installment_id: targetInst ? targetInst.id : null,
-    payment_type: effectiveType,
+    installment_id: allocation.targetInstallment ? allocation.targetInstallment.id : null,
+    payment_type: allocation.effectiveType,
     payment_method: paymentMethod,
-    original_amount: originalAmount,
-    waived_fees_amount: waivedFeesAmount,
-    final_amount: finalAmount,
+    original_amount: allocation.originalAmount,
+    waived_fees_amount: allocation.waivedFeesAmount,
+    final_amount: allocation.finalAmount,
+    principal_paid_amount: allocation.principalPaidAmount,
+    interest_paid_amount: allocation.interestPaidAmount,
+    late_fee_paid_amount: allocation.lateFeePaidAmount,
+    remaining_balance_after: allocation.remainingBalanceAfter,
     paid_at: `${paidDate}T12:00:00.000Z`,
     notes: notes.trim(),
   };
 
-  // Update installments in memory to persist cleanly
-  const updatedInstMap = new Map<string, Installment>(
-    loanInstallments.map((inst) => [inst.id, { ...inst }])
-  );
-
-  if (paymentType === 'full_payoff' && (partialAmount === null || partialAmount >= computedDefaultFinal)) {
-    for (const inst of sortedOpen) {
-      const copy = updatedInstMap.get(inst.id)!;
-      copy.paid_amount = copy.amount;
-      copy.status = 'paid';
-      copy.paid_date = paidDate;
-      if (waiveFees) copy.late_fee_amount = 0;
-    }
-  } else if (paymentType === 'interest_only' && targetInst && loan.modality === 'open_credit') {
-    // Open credit interest renewal: advance due_date by 1 month and clear late fees
-    const copy = updatedInstMap.get(targetInst.id)!;
-    copy.due_date = addMonthsISO(
-      copy.due_date < today ? today : copy.due_date,
-      1
-    );
-    copy.status = 'pending';
-    copy.late_fee_amount = 0;
-  } else {
-    // Allocate payment sequentially starting from targetInst, then remaining open installments
-    const orderedQueue = targetInst
-      ? [targetInst, ...sortedOpen.filter((i) => i.id !== targetInst.id)]
-      : sortedOpen;
-
-    let remainingCredit = finalAmount;
-    for (const inst of orderedQueue) {
-      if (remainingCredit <= 0.009) break;
-      const copy = updatedInstMap.get(inst.id)!;
-      const charges = computeInstallmentCharges(copy, loan, today);
-      const lateFeeToCover = waiveFees ? 0 : charges.totalLateCharges;
-
-      if (waiveFees) {
-        copy.late_fee_amount = 0;
-      }
-
-      // First cover late fees if not waived
-      const feePaid = Math.min(remainingCredit, lateFeeToCover);
-      remainingCredit = Number((remainingCredit - feePaid).toFixed(2));
-      if (copy.late_fee_amount > 0 && feePaid > 0) {
-        copy.late_fee_amount = Math.max(0, Number((copy.late_fee_amount - feePaid).toFixed(2)));
-      }
-
-      if (remainingCredit <= 0.009) break;
-
-      const baseNeeded = Math.max(0, copy.amount - copy.paid_amount);
-      const basePaid = Math.min(remainingCredit, baseNeeded);
-      copy.paid_amount = Number((copy.paid_amount + basePaid).toFixed(2));
-      remainingCredit = Number((remainingCredit - basePaid).toFixed(2));
-
-      if (copy.paid_amount >= copy.amount - 0.01) {
-        copy.paid_amount = copy.amount;
-        copy.status = 'paid';
-        copy.paid_date = paidDate;
-        copy.late_fee_amount = 0;
-      }
-    }
-  }
-
-  const updatedLoanInstallments = Array.from(updatedInstMap.values());
-  const nextLoanTotals = computeLoanTotals(loan, updatedLoanInstallments, [paymentRow], today);
-  const updatedLoanStatus: Loan['status'] =
-    nextLoanTotals.effectiveStatus === 'paid'
-      ? 'paid'
-      : nextLoanTotals.effectiveStatus === 'late'
-      ? 'late'
-      : 'active';
-
   const updatedLoan: Loan = {
     ...loan,
-    status: updatedLoanStatus,
-    due_date: nextLoanTotals.nextDueDate,
+    status: allocation.updatedLoanStatus,
+    due_date: allocation.nextDueDate,
   };
 
-  // Recalculate client risk level across all their loans
+  const updatedInstMap = new Map(allocation.updatedInstallments.map((i) => [i.id, i]));
   const mergedClientInstallments = [
     ...clientAllInstallments.filter((i) => i.loan_id !== loan.id),
-    ...updatedLoanInstallments,
+    ...allocation.updatedInstallments,
   ];
   const updatedRisk = calculateClientRiskLevel(
     clientAllLoans.map((l) => (l.id === loan.id ? updatedLoan : l)),
     mergedClientInstallments,
-    today
+    today,
+    client.daily_late_fee
   );
 
   if (useLocalMode || !isSupabaseConfigured || !supabase) {
@@ -774,8 +939,8 @@ export async function recordLoanPaymentInDb(
       payment: paymentRow,
       client: { ...client, risk_level: updatedRisk },
       loan: updatedLoan,
-      installment: targetInst ? updatedInstMap.get(targetInst.id) || targetInst : null,
-      remainingBalance: nextLoanTotals.totalDue,
+      installment: allocation.targetInstallment,
+      remainingBalance: allocation.remainingBalanceAfter,
     };
   }
 
@@ -785,11 +950,14 @@ export async function recordLoanPaymentInDb(
     .insert({ ...paymentRow, user_id: userId });
   if (payErr) throw new Error(`Erro ao registrar pagamento: ${payErr.message}`);
 
-  for (const inst of updatedLoanInstallments) {
+  for (const inst of allocation.updatedInstallments) {
     const { error: instErr } = await supabase
       .from('installments')
       .update({
         paid_amount: inst.paid_amount,
+        principal_paid: inst.principal_paid,
+        interest_paid: inst.interest_paid,
+        late_fee_paid: inst.late_fee_paid,
         paid_date: inst.paid_date,
         status: inst.status,
         late_fee_amount: inst.late_fee_amount,
@@ -815,8 +983,8 @@ export async function recordLoanPaymentInDb(
     payment: paymentRow,
     client: { ...client, risk_level: updatedRisk },
     loan: updatedLoan,
-    installment: targetInst ? updatedInstMap.get(targetInst.id) || targetInst : null,
-    remainingBalance: nextLoanTotals.totalDue,
+    installment: allocation.targetInstallment,
+    remainingBalance: allocation.remainingBalanceAfter,
   };
 }
 

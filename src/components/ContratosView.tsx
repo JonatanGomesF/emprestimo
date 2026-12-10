@@ -7,6 +7,7 @@ import {
   DollarSign,
   FileText,
   History,
+  Pencil,
   Plus,
 } from 'lucide-react';
 import type {
@@ -28,8 +29,11 @@ import {
   computeLoanTotals,
   formatCurrency,
   formatDateBR,
+  getInstallmentSplit,
   getTodayISO,
 } from '../utils/finance';
+import { EditInstallmentModal } from './EditInstallmentModal';
+import { EditLoanModal } from './EditLoanModal';
 import { PaymentModal } from './PaymentModal';
 import { ModalDrawer } from './ui/ModalDrawer';
 import { RiskBadge } from './ui/RiskBadge';
@@ -55,6 +59,22 @@ interface ContratosViewProps {
     waiveFees: boolean;
     notes: string;
   }) => Promise<ReceiptData>;
+  onUpdateLoan: (payload: {
+    loan: Loan;
+    title: string;
+    modality: LoanModality;
+    principal_amount: number;
+    interest_rate: number;
+    daily_late_fee: number;
+  }) => Promise<void>;
+  onUpdateInstallment: (payload: {
+    installment: Installment;
+    loan: Loan;
+    principal_amount: number;
+    interest_amount: number;
+    late_fee_amount: number;
+    due_date: string;
+  }) => Promise<void>;
   onRequireAuth?: (actionHint: string) => boolean;
 }
 
@@ -72,6 +92,8 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
   onOpenNewLoan,
   onOpenClientDetail,
   onConfirmPayment,
+  onUpdateLoan,
+  onUpdateInstallment,
   onRequireAuth,
 }) => {
   const todayISO = getTodayISO();
@@ -79,6 +101,8 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
   const [sortAsc, setSortAsc] = useState(true);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [paymentInstallmentId, setPaymentInstallmentId] = useState<string | null>(null);
+  const [editingInstallment, setEditingInstallment] = useState<Installment | null>(null);
+  const [editingLoanOpen, setEditingLoanOpen] = useState(false);
 
   const clientMap = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
 
@@ -92,7 +116,13 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
         const loanPay = payments
           .filter((p) => p.loan_id === loan.id)
           .sort((a, b) => b.paid_at.localeCompare(a.paid_at));
-        const totals = computeLoanTotals(loan, loanInst, loanPay, todayISO);
+        const totals = computeLoanTotals(
+          loan,
+          loanInst,
+          loanPay,
+          todayISO,
+          client?.daily_late_fee || 0
+        );
         return { loan, client, loanInst, loanPay, totals };
       })
       .filter((item) => {
@@ -129,7 +159,13 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
             const loanPay = payments
               .filter((p) => p.loan_id === loan.id)
               .sort((a, b) => b.paid_at.localeCompare(a.paid_at));
-            const totals = computeLoanTotals(loan, loanInst, loanPay, todayISO);
+            const totals = computeLoanTotals(
+              loan,
+              loanInst,
+              loanPay,
+              todayISO,
+              client?.daily_late_fee || 0
+            );
             return { loan, client, loanInst, loanPay, totals };
           })()
         : null,
@@ -241,7 +277,7 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
       ) : (
         <div className="space-y-2.5">
           {enrichedLoans.map(({ loan, client, loanInst, totals }) => {
-            const paidCount = loanInst.filter((i) => i.status === 'paid').length;
+            const paidCount = loanInst.filter((i) => getInstallmentSplit(i).isBasePaid).length;
             const statusStyle =
               totals.effectiveStatus === 'paid'
                 ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
@@ -284,6 +320,9 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
                     <p className="text-xs text-[var(--text-secondary)] truncate">
                       {loan.title || MODALITY_LABELS[loan.modality]} •{' '}
                       {MODALITY_SHORT_LABELS[loan.modality]}
+                      {totals.effectiveDailyLateFee > 0
+                        ? ` • Diária ${formatCurrency(totals.effectiveDailyLateFee)}`
+                        : ''}
                     </p>
                   </div>
 
@@ -326,7 +365,12 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
                 <div className="flex items-center justify-between gap-2 pt-0.5">
                   <div className="flex flex-wrap gap-1 min-w-0">
                     {loanInst.map((inst) => {
-                      const ch = computeInstallmentCharges(inst, loan, todayISO);
+                      const ch = computeInstallmentCharges(
+                        inst,
+                        loan,
+                        todayISO,
+                        client?.daily_late_fee || 0
+                      );
                       const dotColor = ch.isPaid
                         ? 'bg-emerald-500 text-white'
                         : ch.isLate
@@ -368,9 +412,9 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
       >
         {activeDetail && (
           <div className="space-y-4">
-            {/* Cabeçalho do cliente no contrato */}
-            {activeDetail.client && (
-              <div className="flex items-center justify-between gap-2 rounded-2xl app-elevated px-3.5 py-2.5">
+            {/* Cabeçalho do cliente + botão Editar Contrato / Diária */}
+            <div className="flex items-center justify-between gap-2 rounded-2xl app-elevated px-3.5 py-2.5">
+              {activeDetail.client ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -387,28 +431,55 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
                     {activeDetail.client.whatsapp}
                   </p>
                 </button>
-                <RiskBadge level={activeDetail.client.risk_level} />
+              ) : (
+                <div />
+              )}
+
+              <div className="flex shrink-0 items-center gap-2">
+                {activeDetail.client && (
+                  <RiskBadge level={activeDetail.client.risk_level} />
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (
+                      onRequireAuth &&
+                      !onRequireAuth(
+                        'Cadastre-se ou entre na sua conta para editar as condições do empréstimo.'
+                      )
+                    ) {
+                      return;
+                    }
+                    setEditingLoanOpen(true);
+                  }}
+                  className="flex items-center gap-1 rounded-xl bg-sky-500/15 px-2.5 py-1.5 text-[11px] font-bold text-sky-400 hover:bg-sky-500/25 transition"
+                >
+                  <Pencil className="h-3 w-3" />
+                  Editar
+                </button>
               </div>
-            )}
+            </div>
 
             {/* Resumo financeiro do contrato */}
             <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
               <div className="rounded-2xl app-elevated p-3">
-                <p className="text-[10px] text-[var(--text-muted)]">Capital Inicial</p>
+                <p className="text-[10px] text-[var(--text-muted)]">Principal em Aberto</p>
                 <p className="mt-0.5 text-sm font-extrabold tabular-nums text-[var(--text-primary)]">
-                  {formatCurrency(activeDetail.loan.principal_amount)}
+                  {formatCurrency(activeDetail.totals.totalPrincipalRemaining)}
                 </p>
               </div>
 
               <div className="rounded-2xl app-elevated p-3">
-                <p className="text-[10px] text-[var(--text-muted)]">Taxa de Juros</p>
+                <p className="text-[10px] text-[var(--text-muted)]">Juros a Receber</p>
                 <p className="mt-0.5 text-sm font-extrabold tabular-nums text-sky-400">
-                  {activeDetail.loan.interest_rate}% / período
+                  {formatCurrency(activeDetail.totals.totalInterestRemaining)}
                 </p>
               </div>
 
               <div className="rounded-2xl app-elevated p-3">
-                <p className="text-[10px] text-[var(--text-muted)]">Multa / Mora Atraso</p>
+                <p className="text-[10px] text-[var(--text-muted)]">
+                  Diária ({formatCurrency(activeDetail.totals.effectiveDailyLateFee)}/dia)
+                </p>
                 <p className="mt-0.5 text-sm font-extrabold tabular-nums text-rose-400">
                   {formatCurrency(activeDetail.totals.totalLateCharges)}
                 </p>
@@ -421,8 +492,8 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
                 </p>
               </div>
 
-              <div className="col-span-2 rounded-2xl bg-sky-500/10 border border-sky-500/25 p-3 flex items-center justify-between">
-                <div>
+              <div className="col-span-2 rounded-2xl bg-sky-500/10 border border-sky-500/25 p-3 flex items-center justify-between gap-2">
+                <div className="min-w-0">
                   <p className="text-[10px] font-bold uppercase tracking-wider text-sky-400">
                     Saldo Devedor Atual
                   </p>
@@ -436,7 +507,9 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
                     onClick={() => {
                       if (
                         onRequireAuth &&
-                        !onRequireAuth('Cadastre-se ou entre na sua conta para registrar pagamentos.')
+                        !onRequireAuth(
+                          'Cadastre-se ou entre na sua conta para registrar pagamentos.'
+                        )
                       ) {
                         return;
                       }
@@ -454,14 +527,19 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
               </div>
             </div>
 
-            {/* Grade Visual de Parcelas */}
+            {/* Grade Visual de Parcelas (com botão Editar individual em cada parcela) */}
             <div className="space-y-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
                 Parcelas ({activeDetail.loanInst.length})
               </h3>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2">
                 {activeDetail.loanInst.map((inst) => {
-                  const ch = computeInstallmentCharges(inst, activeDetail.loan, todayISO);
+                  const ch = computeInstallmentCharges(
+                    inst,
+                    activeDetail.loan,
+                    todayISO,
+                    activeDetail.client?.daily_late_fee || 0
+                  );
                   const cardClasses = ch.isPaid
                     ? 'border-emerald-500/35 bg-emerald-500/10'
                     : ch.isLate
@@ -473,7 +551,7 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
                       key={inst.id}
                       className={`rounded-2xl border p-3 flex items-center justify-between gap-2 ${cardClasses}`}
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           {ch.isPaid ? (
                             <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
@@ -483,7 +561,8 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
                             <Calendar className="h-4 w-4 shrink-0 text-sky-400" />
                           )}
                           <p className="text-xs font-bold text-[var(--text-primary)]">
-                            Parcela {inst.installment_number}/{activeDetail.loan.installments_count}
+                            Parcela {inst.installment_number}/
+                            {activeDetail.loan.installments_count}
                           </p>
                         </div>
                         <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
@@ -493,9 +572,18 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
                             ? `Venc. ${formatDateBR(inst.due_date)} • ${ch.daysLate}d atraso`
                             : `Venc. ${formatDateBR(inst.due_date)}`}
                         </p>
+                        {!ch.isPaid && (
+                          <p className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                            Principal: {formatCurrency(ch.principalRemaining)} • Juros:{' '}
+                            {formatCurrency(ch.interestRemaining)}
+                            {ch.totalLateCharges > 0
+                              ? ` • Multa: ${formatCurrency(ch.totalLateCharges)}`
+                              : ''}
+                          </p>
+                        )}
                       </div>
 
-                      <div className="shrink-0 text-right">
+                      <div className="shrink-0 text-right space-y-1">
                         <p
                           className={`text-xs font-extrabold tabular-nums ${
                             ch.isPaid
@@ -507,26 +595,48 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
                         >
                           {formatCurrency(ch.isPaid ? inst.paid_amount : ch.totalDue)}
                         </p>
-                        {!ch.isPaid && (
+                        <div className="flex items-center justify-end gap-1">
                           <button
                             type="button"
                             onClick={() => {
                               if (
                                 onRequireAuth &&
                                 !onRequireAuth(
-                                  'Cadastre-se ou entre na sua conta para registrar pagamentos.'
+                                  'Cadastre-se ou entre na sua conta para editar parcelas.'
                                 )
                               ) {
                                 return;
                               }
-                              setPaymentInstallmentId(inst.id);
-                              setPaymentModalOpen(true);
+                              setEditingInstallment(inst);
                             }}
-                            className="mt-1 rounded-lg bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-400 hover:bg-sky-500/25"
+                            aria-label={`Editar parcela ${inst.installment_number}`}
+                            className="flex items-center gap-1 rounded-lg app-pill px-2 py-0.5 text-[10px] font-bold text-[var(--text-secondary)] hover:text-sky-400"
                           >
-                            Pagar
+                            <Pencil className="h-3 w-3" />
+                            Editar
                           </button>
-                        )}
+
+                          {!ch.isPaid && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (
+                                  onRequireAuth &&
+                                  !onRequireAuth(
+                                    'Cadastre-se ou entre na sua conta para registrar pagamentos.'
+                                  )
+                                ) {
+                                  return;
+                                }
+                                setPaymentInstallmentId(inst.id);
+                                setPaymentModalOpen(true);
+                              }}
+                              className="rounded-lg bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-400 hover:bg-sky-500/25"
+                            >
+                              Pagar
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );
@@ -562,13 +672,28 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
                         <span>Data: {formatDateBR(pay.paid_at)}</span>
-                        <span>
-                          Original: {formatCurrency(pay.original_amount)}
-                          {pay.waived_fees_amount > 0
-                            ? ` • Perdoado: ${formatCurrency(pay.waived_fees_amount)}`
-                            : ''}
-                        </span>
+                        <span>Obrigação: {formatCurrency(pay.original_amount)}</span>
                       </div>
+                      {(pay.interest_paid_amount > 0 ||
+                        pay.principal_paid_amount > 0 ||
+                        pay.late_fee_paid_amount > 0) && (
+                        <p className="text-[10px] text-[var(--text-muted)]">
+                          Alocado: Principal {formatCurrency(pay.principal_paid_amount)} • Juros{' '}
+                          {formatCurrency(pay.interest_paid_amount)}
+                          {pay.late_fee_paid_amount > 0
+                            ? ` • Multa ${formatCurrency(pay.late_fee_paid_amount)}`
+                            : ''}
+                          {pay.waived_fees_amount > 0
+                            ? ` • Perdoado ${formatCurrency(pay.waived_fees_amount)}`
+                            : ''}
+                        </p>
+                      )}
+                      {pay.remaining_balance_after !== null && (
+                        <p className="text-[10px] font-semibold text-sky-400">
+                          Saldo restante após pagamento:{' '}
+                          {formatCurrency(pay.remaining_balance_after)}
+                        </p>
+                      )}
                       {pay.notes && (
                         <p className="text-[11px] text-[var(--text-muted)] italic">
                           "{pay.notes}"
@@ -582,6 +707,25 @@ export const ContratosView: React.FC<ContratosViewProps> = ({
           </div>
         )}
       </ModalDrawer>
+
+      {/* Modal: Editar Parcela Individual */}
+      <EditInstallmentModal
+        open={Boolean(editingInstallment)}
+        onClose={() => setEditingInstallment(null)}
+        installment={editingInstallment}
+        loan={activeDetail?.loan || null}
+        clientDailyLateFee={activeDetail?.client?.daily_late_fee || 0}
+        onSave={onUpdateInstallment}
+      />
+
+      {/* Modal: Editar Condições / Diária do Contrato */}
+      <EditLoanModal
+        open={editingLoanOpen}
+        onClose={() => setEditingLoanOpen(false)}
+        loan={activeDetail?.loan || null}
+        clientName={activeDetail?.client?.name}
+        onSave={onUpdateLoan}
+      />
 
       {/* Modal: Registrar Pagamento + Comprovante PDF/WhatsApp */}
       <PaymentModal

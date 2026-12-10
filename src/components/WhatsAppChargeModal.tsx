@@ -37,7 +37,12 @@ function buildChargeMessage(
   pixKey: string
 ): string {
   const { client, loan, installment } = target;
-  const charges = computeInstallmentCharges(installment, loan, getTodayISO());
+  const charges = computeInstallmentCharges(
+    installment,
+    loan,
+    getTodayISO(),
+    client.daily_late_fee || 0
+  );
   const firstName = client.name.split(' ')[0];
 
   const lines: string[] = [
@@ -53,8 +58,16 @@ function buildChargeMessage(
   ];
 
   if (charges.isLate) {
-    lines.push(`• Multa: ${formatCurrency(charges.fineAmount)}`);
-    lines.push(`• Juros acumulados: ${formatCurrency(charges.dailyInterestAmount)}`);
+    if (charges.fineAmount > 0) {
+      lines.push(`• Multa fixa: ${formatCurrency(charges.fineAmount)}`);
+    }
+    if (charges.dailyInterestAmount > 0) {
+      lines.push(
+        `• Diária acumulada (${charges.daysLate}d × ${formatCurrency(
+          charges.dailyLateFeeRate
+        )}): ${formatCurrency(charges.dailyInterestAmount)}`
+      );
+    }
   }
 
   lines.push(`• *Total Atualizado: ${formatCurrency(charges.totalDue)}*`);
@@ -97,7 +110,12 @@ export const WhatsAppChargeModal: React.FC<WhatsAppChargeModalProps> = ({
 
   if (!target) return null;
 
-  const charges = computeInstallmentCharges(target.installment, target.loan, getTodayISO());
+  const charges = computeInstallmentCharges(
+    target.installment,
+    target.loan,
+    getTodayISO(),
+    target.client.daily_late_fee || 0
+  );
   const waDigits = toWhatsAppDigits(phone);
   const waUrl = `https://wa.me/${waDigits}?text=${encodeURIComponent(message)}`;
 
@@ -149,13 +167,13 @@ export const WhatsAppChargeModal: React.FC<WhatsAppChargeModalProps> = ({
               </p>
             </div>
             <div>
-              <p className="text-[10px] text-[var(--text-muted)]">Multa</p>
+              <p className="text-[10px] text-[var(--text-muted)]">Multa fixa</p>
               <p className="font-bold tabular-nums text-amber-400">
                 {formatCurrency(charges.fineAmount)}
               </p>
             </div>
             <div>
-              <p className="text-[10px] text-[var(--text-muted)]">Juros acum.</p>
+              <p className="text-[10px] text-[var(--text-muted)]">Diária acum.</p>
               <p className="font-bold tabular-nums text-rose-400">
                 {formatCurrency(charges.dailyInterestAmount)}
               </p>

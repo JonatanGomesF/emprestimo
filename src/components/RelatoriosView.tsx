@@ -26,6 +26,7 @@ import {
   computeLoanTotals,
   formatCurrency,
   formatMonthBR,
+  getPaymentInterestShare,
   getTodayISO,
   shiftMonthISO,
 } from '../utils/finance';
@@ -84,6 +85,7 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
   }, [settings]);
 
   const analytics = useMemo(() => {
+    const clientMap = new Map(clients.map((c) => [c.id, c]));
     const loanMap = new Map(loans.map((l) => [l.id, l]));
     const instMap = new Map(installments.map((i) => [i.id, i]));
 
@@ -125,18 +127,8 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
       const amount = Number(pay.final_amount || 0);
       modalityPerf[loan.modality].received += amount;
 
-      let profitPart = 0;
-      if (pay.payment_type === 'interest_only') {
-        profitPart = amount;
-      } else {
-        const inst = pay.installment_id ? instMap.get(pay.installment_id) : undefined;
-        if (inst && inst.amount > 0) {
-          profitPart = (Number(inst.interest_amount || 0) / inst.amount) * amount;
-        } else {
-          const r = Number(loan.interest_rate || 0);
-          profitPart = r > 0 ? (r / (100 + r)) * amount : 0;
-        }
-      }
+      const inst = pay.installment_id ? instMap.get(pay.installment_id) : undefined;
+      const profitPart = getPaymentInterestShare(pay, loan, inst);
       realProfitMonth += profitPart;
       modalityPerf[loan.modality].profit += profitPart;
     }
@@ -147,7 +139,8 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
     for (const inst of installments) {
       const loan = loanMap.get(inst.loan_id);
       if (!loan || loan.status === 'cancelled') continue;
-      const ch = computeInstallmentCharges(inst, loan, todayISO);
+      const clientDaily = clientMap.get(loan.client_id)?.daily_late_fee || 0;
+      const ch = computeInstallmentCharges(inst, loan, todayISO, clientDaily);
       if (ch.isPaid) continue;
       portfolioTotalDue += ch.totalDue;
       if (ch.isLate) {
@@ -163,11 +156,12 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
     let capitalOnStreet = 0;
     for (const loan of loans) {
       if (loan.status === 'cancelled') continue;
+      const clientDaily = clientMap.get(loan.client_id)?.daily_late_fee || 0;
       const loanInst = installments.filter((i) => i.loan_id === loan.id);
       const loanPay = payments.filter((p) => p.loan_id === loan.id);
-      const totals = computeLoanTotals(loan, loanInst, loanPay, todayISO);
+      const totals = computeLoanTotals(loan, loanInst, loanPay, todayISO, clientDaily);
       if (totals.effectiveStatus !== 'paid') {
-        capitalOnStreet += totals.totalBaseRemaining;
+        capitalOnStreet += totals.totalPrincipalRemaining;
       }
     }
 
