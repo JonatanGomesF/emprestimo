@@ -27,6 +27,7 @@ import {
   formatCurrency,
   formatMonthBR,
   getPaymentInterestShare,
+  getPaymentPrincipalShare,
   getTodayISO,
   shiftMonthISO,
 } from '../utils/finance';
@@ -179,7 +180,7 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
         .filter((p) => p.paid_at.slice(0, 7) === m)
         .reduce((acc, p) => acc + Number(p.final_amount || 0), 0);
 
-      // Cumulative capital deployed up to month m minus received up to month m (floor 0)
+      // Cumulative capital deployed up to month m minus ONLY principal repaid up to month m (never subtract interest-only!)
       const cumLent = loans
         .filter(
           (l) =>
@@ -189,7 +190,11 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
         .reduce((acc, l) => acc + Number(l.principal_amount || 0), 0);
       const cumRecv = payments
         .filter((p) => p.paid_at.slice(0, 7) <= m)
-        .reduce((acc, p) => acc + Number(p.final_amount || 0), 0);
+        .reduce((acc, p) => {
+          const loan = loanMap.get(p.loan_id);
+          const inst = p.installment_id ? instMap.get(p.installment_id) : undefined;
+          return acc + getPaymentPrincipalShare(p, loan, inst);
+        }, 0);
 
       return {
         month: m,

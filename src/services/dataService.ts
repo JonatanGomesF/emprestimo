@@ -18,6 +18,8 @@ import {
   calculateClientRiskLevel,
   computeLoanTotals,
   getInstallmentSplit,
+  getPaymentInterestShare,
+  getPaymentPrincipalShare,
   getTodayISO,
   roundMoney,
 } from '../utils/finance';
@@ -140,8 +142,69 @@ function normalizeLoan(row: Record<string, unknown>): Loan {
   };
 }
 
+/**
+ * Reconciles legacy installments (before principal_paid / interest_paid columns)
+ * using the recorded payments history so legacy `interest_only` payments never
+ * reduce principal or mark an open-principal installment as paid.
+ */
+function reconcileLegacyInstallments(
+  installments: Installment[],
+  payments: Payment[],
+  loans: Loan[]
+): Installment[] {
+  const loanMap = new Map(loans.map((l) => [l.id, l]));
+  const today = getTodayISO();
+
+  return installments.map((inst) => {
+    const hasExplicitSplit =
+      Number(inst.principal_paid || 0) > 0 || Number(inst.interest_paid || 0) > 0;
+    if (hasExplicitSplit || Number(inst.paid_amount || 0) <= 0) {
+      return inst;
+    }
+
+    const instPayments = payments.filter(
+      (p) =>
+        p.installment_id === inst.id ||
+        (!p.installment_id && p.loan_id === inst.loan_id)
+    );
+    const hasInterestOnlyHistory = instPayments.some(
+      (p) => p.payment_type === 'interest_only' && Number(p.principal_paid_amount || 0) === 0
+    );
+    if (!hasInterestOnlyHistory) {
+      return inst;
+    }
+
+    const loan = loanMap.get(inst.loan_id);
+    let prinPaid = 0;
+    let intPaid = 0;
+    for (const pay of instPayments) {
+      if (pay.installment_id && pay.installment_id !== inst.id) continue;
+      prinPaid += getPaymentPrincipalShare(pay, loan, inst);
+      intPaid += getPaymentInterestShare(pay, loan, inst);
+    }
+
+    const cappedPrin = Math.min(Number(inst.principal_amount || 0), roundMoney(prinPaid));
+    const cappedInt = Math.min(Number(inst.interest_amount || 0), roundMoney(intPaid));
+    const prinRem = Math.max(0, roundMoney(Number(inst.principal_amount || 0) - cappedPrin));
+    const stillOpen = prinRem > 0.01;
+
+    return {
+      ...inst,
+      principal_paid: cappedPrin,
+      interest_paid: cappedInt,
+      paid_amount: roundMoney(cappedPrin + cappedInt),
+      status: stillOpen
+        ? inst.due_date < today
+          ? 'late'
+          : 'pending'
+        : inst.status,
+      paid_date: stillOpen ? null : inst.paid_date,
+    };
+  });
+}
+
 function normalizeInstallment(row: Record<string, unknown>): Installment {
-  const base: Installment = {
+  return {
     id: String(row.id),
     loan_id: String(row.loan_id),
     installment_number: Number(row.installment_number || 1),
@@ -157,12 +220,6 @@ function normalizeInstallment(row: Record<string, unknown>): Installment {
     status: (row.status as Installment['status']) || 'pending',
     paid_amount: Number(row.paid_amount || 0),
     created_at: row.created_at ? String(row.created_at) : undefined,
-  };
-  const split = getInstallmentSplit(base);
-  return {
-    ...base,
-    principal_paid: split.principalPaid,
-    interest_paid: split.interestPaid,
   };
 }
 
@@ -277,14 +334,25 @@ export async function fetchWorkspaceSnapshot(
     }
   }
 
+  const loadedLoans = (loansRes.data || []).map((r) => normalizeLoan(r as Record<string, unknown>));
+  const loadedPayments = (paymentsRes.data || []).map((r) =>
+    normalizePayment(r as Record<string, unknown>)
+  );
+  const rawInstallments = (installmentsRes.data || []).map((r) =>
+    normalizeInstallment(r as Record<string, unknown>)
+  );
+  const reconciledInstallments = reconcileLegacyInstallments(
+    rawInstallments,
+    loadedPayments,
+    loadedLoans
+  );
+
   return {
     settings,
     clients: (clientsRes.data || []).map((r) => normalizeClient(r as Record<string, unknown>)),
-    loans: (loansRes.data || []).map((r) => normalizeLoan(r as Record<string, unknown>)),
-    installments: (installmentsRes.data || []).map((r) =>
-      normalizeInstallment(r as Record<string, unknown>)
-    ),
-    payments: (paymentsRes.data || []).map((r) => normalizePayment(r as Record<string, unknown>)),
+    loans: loadedLoans,
+    installments: reconciledInstallments,
+    payments: loadedPayments,
     notifications: (notifRes.data || []).map((r) =>
       normalizeNotification(r as Record<string, unknown>)
     ),

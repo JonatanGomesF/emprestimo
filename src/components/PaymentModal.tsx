@@ -118,6 +118,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         suggestedFinal: 0,
         finalToPay: 0,
         projectedRemaining: 0,
+        principalRemainingBefore: 0,
+        principalRemainingAfter: 0,
         principalPaidPreview: 0,
         interestPaidPreview: 0,
         lateFeePaidPreview: 0,
@@ -174,6 +176,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       suggestedFinal: defaultAlloc.finalAmount,
       finalToPay: actualAlloc.finalAmount,
       projectedRemaining: actualAlloc.remainingBalanceAfter,
+      principalRemainingBefore: actualAlloc.principalRemainingBefore,
+      principalRemainingAfter: actualAlloc.principalRemainingAfter,
       principalPaidPreview: actualAlloc.principalPaidAmount,
       interestPaidPreview: actualAlloc.interestPaidAmount,
       lateFeePaidPreview: actualAlloc.lateFeePaidAmount,
@@ -262,6 +266,20 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               <span className="text-[var(--text-secondary)]">Valor Original</span>
               <span className="font-semibold tabular-nums text-[var(--text-primary)]">
                 {formatCurrency(receipt.payment.original_amount)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[var(--text-secondary)]">Abatimento no Capital (Principal)</span>
+              <span className="font-semibold tabular-nums text-[var(--text-primary)]">
+                {formatCurrency(receipt.payment.principal_paid_amount)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[var(--text-secondary)]">Juros / Diárias Pagos</span>
+              <span className="font-semibold tabular-nums text-emerald-400">
+                {formatCurrency(
+                  receipt.payment.interest_paid_amount + receipt.payment.late_fee_paid_amount
+                )}
               </span>
             </div>
             <div className="flex items-center justify-between">
@@ -486,7 +504,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             <div className="flex items-center justify-between text-[11px]">
               <span className="text-[var(--text-muted)]">Alocação da operação</span>
               <span className="font-semibold tabular-nums text-[var(--text-secondary)]">
-                Principal {formatCurrency(calculation.principalPaidPreview)} • Juros{' '}
+                Capital {formatCurrency(calculation.principalPaidPreview)} • Juros{' '}
                 {formatCurrency(calculation.interestPaidPreview)}
                 {calculation.lateFeePaidPreview > 0
                   ? ` • Multa ${formatCurrency(calculation.lateFeePaidPreview)}`
@@ -494,7 +512,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               </span>
             </div>
             <div className="flex items-center justify-between text-[11px]">
-              <span className="text-[var(--text-muted)]">Saldo devedor após pagamento</span>
+              <span className="text-[var(--text-muted)]">Capital em aberto após pagamento</span>
+              <span className="font-bold tabular-nums text-[var(--text-primary)]">
+                {formatCurrency(calculation.principalRemainingAfter)}
+                {paymentType === 'interest_only' ? ' (inalterado)' : ''}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-[var(--text-muted)]">Saldo devedor total após pagamento</span>
               <span className="font-bold tabular-nums text-sky-400">
                 {formatCurrency(calculation.projectedRemaining)}
               </span>

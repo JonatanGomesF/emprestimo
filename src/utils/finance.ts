@@ -150,8 +150,11 @@ export function toE164BrazilPhone(raw: string): string {
 }
 
 export function parseCurrencyInput(raw: string): number {
-  const cleaned = raw.replace(/[^\d.,]/g, '').replace(',', '.');
-  const n = Number.parseFloat(cleaned);
+  const cleaned = raw.replace(/[^\d.,]/g, '');
+  const normalized = cleaned.includes(',')
+    ? cleaned.replace(/\./g, '').replace(',', '.')
+    : cleaned;
+  const n = Number.parseFloat(normalized);
   return Number.isFinite(n) ? Math.max(0, n) : 0;
 }
 
@@ -332,6 +335,34 @@ export function getPaymentInterestShare(
   return rate > 0 ? roundMoney((rate / (100 + rate)) * finalAmount) : 0;
 }
 
+export function getPaymentPrincipalShare(
+  payment: Payment,
+  loan?: Loan,
+  installment?: Installment
+): number {
+  const finalAmount = Number(payment.final_amount || 0);
+  const explicitInterest = Number(payment.interest_paid_amount || 0);
+  const explicitLate = Number(payment.late_fee_paid_amount || 0);
+  const explicitPrincipal = Number(payment.principal_paid_amount || 0);
+
+  if (explicitInterest > 0 || explicitLate > 0 || explicitPrincipal > 0) {
+    return roundMoney(explicitPrincipal);
+  }
+
+  // Fallback for legacy payments recorded before split columns
+  if (payment.payment_type === 'interest_only') return 0;
+  if (payment.payment_type === 'principal_only') return finalAmount;
+
+  if (installment && installment.amount > 0) {
+    return roundMoney(
+      (Number(installment.principal_amount || 0) / installment.amount) * finalAmount
+    );
+  }
+
+  const rate = loan ? Number(loan.interest_rate || 0) : 0;
+  return rate > 0 ? roundMoney((100 / (100 + rate)) * finalAmount) : finalAmount;
+}
+
 export function computeLoanTotals(
   loan: Loan,
   loanInstallments: Installment[],
@@ -426,6 +457,8 @@ export interface PaymentAllocationResult {
   principalPaidAmount: number;
   interestPaidAmount: number;
   lateFeePaidAmount: number;
+  principalRemainingBefore: number;
+  principalRemainingAfter: number;
   remainingBalanceAfter: number;
   updatedInstallments: Installment[];
   updatedLoanStatus: Loan['status'];
@@ -574,13 +607,20 @@ export function allocatePayment(input: PaymentAllocationInput): PaymentAllocatio
     }
 
     if (loan.modality === 'open_credit') {
-      // Open credit interest renewal: advance due_date by 1 month while keeping principal 100% open
+      // Open credit monthly interest renewal: advance due_date +1 month and reset next cycle interest
+      // once current cycle interest is settled, keeping 100% of principal untouched and open.
       copy.due_date = addMonthsISO(copy.due_date < todayISO ? todayISO : copy.due_date, 1);
+      if (rem >= ch.interestRemaining - 0.01) {
+        copy.interest_paid = 0;
+      }
       copy.late_fee_amount = 0;
       copy.late_fee_paid = 0;
+      copy.paid_amount = roundMoney(copy.principal_paid + copy.interest_paid);
+      copy.status = copy.due_date < todayISO ? 'late' : 'pending';
+      copy.paid_date = null;
+    } else {
+      finalizeInstallmentStatus(copy);
     }
-
-    finalizeInstallmentStatus(copy);
   } else if (paymentType === 'principal_only') {
     // STRICT RULE: Principal-only payment reduces ONLY principal (plus non-waived late fee if not waived)
     const orderedQueue = targetInst
@@ -671,6 +711,8 @@ export function allocatePayment(input: PaymentAllocationInput): PaymentAllocatio
     principalPaidAmount,
     interestPaidAmount,
     lateFeePaidAmount,
+    principalRemainingBefore: loanTotals.totalPrincipalRemaining,
+    principalRemainingAfter: nextTotals.totalPrincipalRemaining,
     remainingBalanceAfter: nextTotals.totalDue,
     updatedInstallments,
     updatedLoanStatus,
